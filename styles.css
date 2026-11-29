@@ -1,5 +1,5 @@
 :root{--bg:#f3f6fb;--card:#ffffffee;--tx:#0a1630;--mu:#5a6780;--ac:#1d3b8b;--ac2:#3b6fd8;--onac:#fff;--bd:#d8e0ee;--sh:0 8px 30px #0a163014;--g1:#1d3b8b18;--g2:#d9a93f18;--g3:#3b6fd812;--lb:#1d3b8b33;--ic:#1d3b8b18}
-[data-theme=dark]{color-scheme:dark;--bg:#040a1c;--card:#0b1430ee;--tx:#fff;--mu:#ffffffb3;--ac:#d9a93f;--ac2:#f3d27a;--onac:#1a1405;--bd:#ffffff1f;--sh:0 8px 30px #0009;--g1:#d9a93f26;--g2:#3b6fd833;--g3:var(--g3);--lb:#d9a93f44;--ic:#d9a93f22}
+[data-theme=dark]{color-scheme:dark;--bg:#040a1c;--card:#0b1430ee;--tx:#fff;--mu:#ffffffb3;--ac:#d9a93f;--ac2:#f3d27a;--onac:#1a1405;--bd:#ffffff1f;--sh:0 8px 30px #0009;--g1:#d9a93f26;--g2:#3b6fd833;--g3:#3b6fd833;--lb:#d9a93f44;--ic:#d9a93f22}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;font:15px/1.5 Poppins,system-ui,"Segoe UI",sans-serif;color:var(--tx);background:var(--bg);
 background-image:radial-gradient(var(--bd) 1px,transparent 1.2px),url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.8' numOctaves='2'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='.07'/%3E%3C/svg%3E");
@@ -59,3 +59,11 @@ select option{background:var(--bg);color:var(--tx)}
 .fc .ic{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font-size:22px;background:var(--ic);margin-bottom:12px}
 .fc h4{margin:0 0 4px;font-size:16px}.fc p{margin:0;font-size:13.5px}
 .foot{text-align:center;padding:26px 0 10px;border-top:1px solid var(--bd);font-size:13px}
+
+/* ---- v2 fixes: readable dropdowns in tables, toolbar, toast ---- */
+.tw select,.tw input{width:auto;min-width:150px}
+.tw select[data-k=role]{min-width:190px}
+.bar{flex-wrap:wrap}.bar #q{flex:1 1 200px;width:auto}.bar .fit{width:auto;min-width:160px}
+.note{padding:12px 16px;margin-bottom:14px;border-color:var(--lb)}
+.toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:30;padding:10px 18px;border-radius:99px;background:linear-gradient(135deg,var(--ac),var(--ac2));color:var(--onac);font-weight:600;box-shadow:var(--sh)}
+@media(max-width:800px){.tw select,.tw input{min-width:0;max-width:62%}.bar #q{flex-basis:100%}}

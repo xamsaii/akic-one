@@ -1,0 +1,140 @@
+rules_version = '2';
+// ONE-AKIC security rules. The website only HIDES menus; these rules are what actually enforce access.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+    function authed()  { return request.auth != null; }
+    function prof()    { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function live()    { return authed() && prof().get('status', 'active') != 'disabled' && prof().get('role', 'pending') != 'pending'; }
+    function role()    { return prof().get('role', 'pending'); }
+    function isRole(r) { return live() && role() == r; }
+    function isSuper() { return isRole('superadmin'); }
+    // Super Admin always passes; otherwise the user's role must be in the list
+    function staff(roles) { return live() && (role() == 'superadmin' || role() in roles); }
+    function myDept()  { return prof().get('department', '-'); }
+    function myClub()  { return prof().get('clubId', '-'); }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow get: if (authed() && request.auth.uid == uid) || isSuper();
+      // staff may list student/faculty accounts (for the student / faculty pickers in forms)
+      allow list: if isSuper()
+                  || (staff(['registrar','cashier','dean','faculty','scholarship']) && resource.data.role in ['student','faculty']);
+      // self-registration: can only create OWN profile as "pending"; Super Admin can create any profile
+      allow create: if (authed() && request.auth.uid == uid
+                        && request.resource.data.role == 'pending'
+                        && request.resource.data.status == 'active'
+                        && request.resource.data.email == request.auth.token.email
+                        && request.resource.data.keys().hasOnly(['name','email','role','status','createdAt']))
+                    || isSuper();
+      allow update, delete: if isSuper();
+    }
+
+    // ---------- Registrar ----------
+    match /admissions/{id} { allow read: if staff(['registrar','admin']); allow write: if staff(['registrar']); }
+    match /records/{id}    { allow read, write: if staff(['registrar']); }
+    match /enrollments/{id} {
+      allow read: if staff(['registrar','dean','admin'])
+                  || (isRole('chair')   && resource.data.dept == myDept())
+                  || (isRole('student') && resource.data.studentUid == request.auth.uid);
+      allow write: if staff(['registrar']);
+    }
+    match /prospectus/{id} {
+      allow read: if staff(['registrar','dean','chair','faculty','student','admin']);
+      allow write: if staff(['registrar','dean']);
+    }
+
+    // ---------- Cashier ----------
+    match /billing/{id} {
+      allow read: if staff(['cashier','scholarship','admin'])
+                  || (isRole('student') && resource.data.studentUid == request.auth.uid);
+      allow write: if staff(['cashier']);
+    }
+    match /payments/{id} { allow read: if staff(['cashier','admin']); allow write: if staff(['cashier']); }
+    match /cashouts/{id} { allow read: if staff(['cashier','admin']); allow write: if staff(['cashier']); }
+
+    // ---------- HR ----------
+    match /employees/{id}  { allow read: if staff(['hr','admin']); allow write: if staff(['hr']); }
+    match /attendance/{id} { allow read, write: if staff(['hr']); }
+    match /leaves/{id}     { allow read, write: if staff(['hr']); }
+    match /payroll/{id}    { allow read: if staff(['hr','cashier','admin']); allow write: if staff(['hr']); }
+
+    // ---------- Dean's Office ----------
+    match /offerings/{id} {
+      allow read: if staff(['dean','admin']) || (isRole('chair') && resource.data.dept == myDept());
+      allow write: if staff(['dean']);
+    }
+    match /schedules/{id} {
+      allow read: if staff(['dean','admin']) || (isRole('chair') && resource.data.dept == myDept());
+      allow write: if staff(['dean']);
+    }
+    match /handling/{id} {
+      allow read: if staff(['dean','admin'])
+                  || (isRole('chair')   && resource.data.dept == myDept())
+                  || (isRole('faculty') && resource.data.facultyUid == request.auth.uid);
+      allow write: if staff(['dean']);
+    }
+
+    // ---------- Grades ----------
+    match /grades/{id} {
+      allow read: if staff(['dean','scholarship','admin'])
+                  || (isRole('chair')   && resource.data.dept == myDept())
+                  || (isRole('faculty') && resource.data.facultyUid == request.auth.uid)
+                  || (isRole('student') && resource.data.studentUid == request.auth.uid);
+      allow create: if isSuper() || (isRole('faculty') && request.resource.data.facultyUid == request.auth.uid);
+      allow update: if isSuper() || (isRole('faculty') && resource.data.facultyUid == request.auth.uid
+                                     && request.resource.data.facultyUid == request.auth.uid);
+      allow delete: if isSuper() || (isRole('faculty') && resource.data.facultyUid == request.auth.uid);
+    }
+
+    // ---------- Faculty ----------
+    match /lessonplans/{id} {
+      allow read, delete: if isSuper() || (isRole('faculty') && resource.data.facultyUid == request.auth.uid);
+      allow create: if isSuper() || (isRole('faculty') && request.resource.data.facultyUid == request.auth.uid);
+      allow update: if isSuper() || (isRole('faculty') && resource.data.facultyUid == request.auth.uid
+                                     && request.resource.data.facultyUid == request.auth.uid);
+    }
+
+    // ---------- Department Chairperson (only their own department's rows) ----------
+    match /deptActivities/{id} {
+      allow read:   if staff(['admin']) || (isRole('chair') && resource.data.dept == myDept());
+      allow create: if isSuper() || (isRole('chair') && request.resource.data.dept == myDept());
+      allow update: if isSuper() || (isRole('chair') && resource.data.dept == myDept() && request.resource.data.dept == myDept());
+      allow delete: if isSuper() || (isRole('chair') && resource.data.dept == myDept());
+    }
+
+    // ---------- Scholarship ----------
+    match /scholarships/{id} { allow read: if staff(['scholarship','admin']); allow write: if staff(['scholarship']); }
+
+    // ---------- Club Advisers (each adviser only sees their own club) ----------
+    function ownClub()    { return isRole('adviser') && resource.data.clubId == myClub(); }
+    function newOwnClub() { return isRole('adviser') && request.resource.data.clubId == myClub(); }
+    match /clubActivities/{id} {
+      allow read:   if staff(['admin']) || ownClub();
+      allow create: if isSuper() || newOwnClub();
+      allow update: if isSuper() || (ownClub() && newOwnClub());
+      allow delete: if isSuper() || ownClub();
+    }
+    match /clubAnnouncements/{id} {
+      allow read:   if isSuper() || ownClub();
+      allow create: if isSuper() || newOwnClub();
+      allow update: if isSuper() || (ownClub() && newOwnClub());
+      allow delete: if isSuper() || ownClub();
+    }
+    match /clubMembers/{id} {
+      allow read:   if isSuper() || ownClub();
+      allow create: if isSuper() || newOwnClub();
+      allow update: if isSuper() || (ownClub() && newOwnClub());
+      allow delete: if isSuper() || ownClub();
+    }
+    match /clubExpenses/{id} {
+      allow read:   if isSuper() || ownClub();
+      allow create: if isSuper() || newOwnClub();
+      allow update: if isSuper() || (ownClub() && newOwnClub());
+      allow delete: if isSuper() || ownClub();
+    }
+
+    // everything else is denied by default
+  }
+}

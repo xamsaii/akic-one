@@ -1,6 +1,7 @@
-import { auth, db } from "./firebase-config.js";
+import { auth, db, firebaseConfig } from "./firebase-config.js";
 const U = "https://www.gstatic.com/firebasejs/10.12.2/";
-const { createUserWithEmailAndPassword: cu, signInWithEmailAndPassword: si, signOut, onAuthStateChanged } = await import(U + "firebase-auth.js");
+const { createUserWithEmailAndPassword: cu, signInWithEmailAndPassword: si, signOut, onAuthStateChanged, getAuth } = await import(U + "firebase-auth.js");
+const { initializeApp, deleteApp } = await import(U + "firebase-app.js");
 const { collection, addDoc, setDoc, doc, getDoc, getDocs, deleteDoc, query, where, serverTimestamp } = await import(U + "firebase-firestore.js");
 
 const $ = i => document.getElementById(i);
@@ -8,7 +9,9 @@ const e = s => String(s ?? "").replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
 const D = ["Accountancy","International Relations","Biology","Computer Studies","Engineering","Criminology","Education"].map(x => "Department of " + x);
 const T = ["1st Trimester", "2nd Trimester", "3rd Trimester"];
 const ROLES = ["pending","student","faculty","chair","registrar","cashier","dean","hr","scholarship","adviser","admin","superadmin"];
-const F = (k, l, t = "text") => ({ k, l, t });
+const ROLE_LABEL = { pending:"Pending approval", student:"Student", faculty:"Faculty", chair:"Dept. Chairperson", registrar:"Registrar", cashier:"Cashier", dean:"Dean's Office", hr:"HR Personnel", scholarship:"Scholarship Focal", adviser:"Club Adviser", admin:"Admin (President / Board)", superadmin:"Super Admin" };
+const toast = m => { const t = document.createElement("div"); t.className = "toast"; t.textContent = m; document.body.appendChild(t); setTimeout(() => t.remove(), 1800); };
+const F = (k, l, t = "text", o) => ({ k, l, t, o });   // o = optional field (not required)
 const dep = F("dept", "Department", D), term = F("term", "Term", T), stu = F("student", "Student", "stu"), fac = F("faculty", "Faculty", "fac");
 const act = [F("title","Title"),F("date","Date","date"),F("venue","Venue"),F("status","Status",["Planned","Ongoing","Done"])];
 
@@ -20,21 +23,21 @@ const M = [
  {id:"grades",t:"Grades",i:"📝",r:["dean","chair","faculty","student","scholarship"],w:["faculty"],c:"grades",sc:1,f:[stu,F("code","Subject Code"),F("title","Subject"),term,F("grade","Grade","num"),dep]},
  {id:"billing",t:"Billing",i:"🧾",r:["cashier","student","scholarship"],w:["cashier"],c:"billing",sc:1,f:[stu,term,F("amount","Amount","num"),F("status","Status",["Unpaid","Partial","Paid"])]},
  {id:"admissions",t:"Admissions",i:"🧑‍🎓",r:["registrar"],w:["registrar"],c:"admissions",f:[F("name","Applicant"),F("program","Program"),dep,F("status","Status",["Pending","Admitted","Rejected"])]},
- {id:"records",t:"Records",i:"🗂️",r:["registrar"],w:["registrar"],c:"records",f:[stu,F("doc","Record / Document"),F("remarks","Remarks")]},
+ {id:"records",t:"Records",i:"🗂️",r:["registrar"],w:["registrar"],c:"records",f:[stu,F("doc","Record / Document"),F("remarks","Remarks","text",1)]},
  {id:"payments",t:"Payments",i:"💳",r:["cashier"],w:["cashier"],c:"payments",f:[stu,F("or","OR No."),F("amount","Amount","num"),F("method","Method",["Cash","GCash","Bank","Check"]),F("date","Date","date")]},
  {id:"cashouts",t:"Cash Out",i:"💸",r:["cashier"],w:["cashier"],c:"cashouts",f:[F("payee","Payee"),F("purpose","Purpose"),F("amount","Amount","num"),F("date","Date","date")]},
  {id:"cash",t:"Cash Reports",i:"📈",r:["cashier"],x:"cash"},
- {id:"payroll",t:"Payroll",i:"💰",r:["hr","cashier"],w:["hr"],c:"payroll",calc:d=>({net:(d.gross||0)-(d.deductions||0)}),f:[F("employee","Employee"),F("period","Period"),F("gross","Gross","num"),F("deductions","Deductions","num"),F("net","Net Pay (auto)","auto")]},
+ {id:"payroll",t:"Payroll",i:"💰",r:["hr","cashier"],w:["hr"],c:"payroll",calc:d=>({net:(d.gross||0)-(d.deductions||0)}),f:[F("employee","Employee"),F("period","Period"),F("gross","Gross","num"),F("deductions","Deductions","num",1),F("net","Net Pay (auto)","auto")]},
  {id:"employees",t:"Employees",i:"👥",r:["hr"],w:["hr"],c:"employees",f:[F("name","Name"),F("position","Position"),F("office","Office"),F("status","Status",["Active","On Leave","Resigned"]),F("hired","Date Hired","date")]},
- {id:"attendance",t:"Attendance",i:"⏱️",r:["hr"],w:["hr"],c:"attendance",f:[F("employee","Employee"),F("date","Date","date"),F("tin","Time In","time"),F("tout","Time Out","time"),F("remarks","Remarks")]},
+ {id:"attendance",t:"Attendance",i:"⏱️",r:["hr"],w:["hr"],c:"attendance",f:[F("employee","Employee"),F("date","Date","date"),F("tin","Time In","time"),F("tout","Time Out","time"),F("remarks","Remarks","text",1)]},
  {id:"leaves",t:"Leave",i:"🏖️",r:["hr"],w:["hr"],c:"leaves",f:[F("employee","Employee"),F("type","Type",["Vacation","Sick","Emergency","Maternity/Paternity"]),F("from","From","date"),F("to","To","date"),F("status","Status",["Pending","Approved","Denied"])]},
  {id:"offerings",t:"Course Offering",i:"📖",r:["dean","chair"],w:["dean"],c:"offerings",sc:1,f:[F("code","Code"),F("title","Title"),F("units","Units","num"),term,dep]},
  {id:"schedules",t:"Class Schedule",i:"🗓️",r:["dean","chair"],w:["dean"],c:"schedules",sc:1,f:[F("code","Subject Code"),F("day","Day",["Mon","Tue","Wed","Thu","Fri","Sat"]),F("time","Time"),F("room","Room"),fac,dep]},
  {id:"handling",t:"Course Handling",i:"👩‍🏫",r:["dean","chair","faculty"],w:["dean"],c:"handling",sc:1,f:[fac,F("code","Subject Code"),F("title","Subject"),term,dep]},
- {id:"lessonplans",t:"Lesson Plans",i:"🧠",r:["faculty"],w:["faculty"],c:"lessonplans",sc:1,f:[F("code","Subject Code"),F("title","Topic"),F("week","Week","num"),F("objectives","Objectives")]},
+ {id:"lessonplans",t:"Lesson Plans",i:"🧠",r:["faculty"],w:["faculty"],c:"lessonplans",sc:1,f:[F("code","Subject Code"),F("title","Topic"),F("week","Week","num"),F("objectives","Objectives","text",1)]},
  {id:"prospectus",t:"Prospectus",i:"📘",r:["faculty","dean","chair","registrar"],w:["dean","registrar"],c:"prospectus",f:[F("program","Program"),F("year","Year",["1","2","3","4"]),term,F("code","Code"),F("title","Title"),F("units","Units","num")]},
  {id:"deptact",t:"Dept. Activities",i:"🏛️",r:["chair"],w:["chair"],c:"deptActivities",sc:1,f:act},
- {id:"scholar",t:"Scholarships",i:"🏅",r:["scholarship"],w:["scholarship"],c:"scholarships",f:[stu,F("type","Scholarship"),F("discount","Discount %","num"),F("deductions","Deductions","num"),F("status","Status",["Active","Probation","Lapsed"])]},
+ {id:"scholar",t:"Scholarships",i:"🏅",r:["scholarship"],w:["scholarship"],c:"scholarships",f:[stu,F("type","Scholarship"),F("discount","Discount %","num"),F("deductions","Deductions","num",1),F("status","Status",["Active","Probation","Lapsed"])]},
  {id:"clubact",t:"Club Activities",i:"🎯",r:["adviser"],w:["adviser"],c:"clubActivities",sc:1,f:act},
  {id:"clubann",t:"Announcements",i:"📣",r:["adviser"],w:["adviser"],c:"clubAnnouncements",sc:1,f:[F("title","Title"),F("message","Message")]},
  {id:"clubmem",t:"Members",i:"🧑‍🤝‍🧑",r:["adviser"],w:["adviser"],c:"clubMembers",sc:1,f:[F("name","Name"),F("position","Position"),F("status","Status",["Active","Inactive"])]},
@@ -85,14 +88,14 @@ async function form(m, row) {
   const pick = {};
   for (const f of m.f) if (f.t === "stu" || f.t === "fac") {
     const s = await getDocs(query(collection(db, "users"), where("role", "==", f.t === "stu" ? "student" : "faculty")));
-    pick[f.k] = s.docs.map(d => `<option value="${d.id}" ${row && row[f.k + "Uid"] === d.id ? "selected" : ""}>${e(d.data().name || d.data().email)}</option>`).join("");
+    pick[f.k] = `<option value="">— Select ${f.t === "stu" ? "student" : "faculty"}${s.docs.length ? "" : " (no accounts with that role yet — approve one in Users & Access)"} —</option>` + s.docs.map(d => `<option value="${d.id}" ${row && row[f.k + "Uid"] === d.id ? "selected" : ""}>${e(d.data().name || d.data().email)}</option>`).join("");
   }
   const inp = f => {
     if (f.t === "auto") return "";
     const v = row ? e(row[f.k]) : "";
-    const ctl = f.t === "stu" || f.t === "fac" ? `<select name="${f.k}">${pick[f.k]}</select>`
+    const ctl = f.t === "stu" || f.t === "fac" ? `<select name="${f.k}" required>${pick[f.k]}</select>`
       : Array.isArray(f.t) ? `<select name="${f.k}">${f.t.map(o => `<option ${row && row[f.k] === o ? "selected" : ""}>${e(o)}</option>`).join("")}</select>`
-      : `<input name="${f.k}" type="${f.t === "num" ? "number" : f.t}" step="any" value="${v}" required>`;
+      : `<input name="${f.k}" type="${f.t === "num" ? "number" : f.t}" step="any" value="${v}" ${f.o ? "" : "required"}>`;
     return `<div><label>${e(f.l)}</label>${ctl}</div>`;
   };
   const md = $("modal"); md.hidden = false;
@@ -143,12 +146,62 @@ async function curr() {
 }
 async function users() {
   const us = (await getDocs(collection(db, "users"))).docs.map(d => ({ id: d.id, ...d.data() }));
-  const sel = (id, k, opts, v) => `<select data-id="${id}" data-k="${k}">${opts.map(o => `<option ${o === (v || "") ? "selected" : ""}>${e(o)}</option>`).join("")}</select>`;
-  $("view").innerHTML = tbl(["Name","Email","Role","Status","Department","Program","Club ID"], us.map(u => `<tr><td data-l="Name">${e(u.name)}</td><td data-l="Email">${e(u.email)}</td>
-   <td data-l="Role">${sel(u.id,"role",ROLES,u.role)}</td><td data-l="Status">${sel(u.id,"status",["active","disabled"],u.status)}</td>
-   <td data-l="Department">${sel(u.id,"department",["", ...D],u.department)}</td>
-   <td data-l="Program"><input data-id="${u.id}" data-k="program" value="${e(u.program)}"></td><td data-l="Club ID"><input data-id="${u.id}" data-k="clubId" value="${e(u.clubId)}"></td></tr>`).join(""));
-  $("view").onchange = async ev => { const t = ev.target; if (t.dataset.id) { await setDoc(doc(db, "users", t.dataset.id), { [t.dataset.k]: t.value }, { merge: true }); } };
+  us.sort((a, b) => (a.role === "pending" ? 0 : 1) - (b.role === "pending" ? 0 : 1) || String(a.name).localeCompare(String(b.name)));
+  const opt = (list, v) => list.map(o => { const [val, lab] = Array.isArray(o) ? o : [o, o]; return `<option value="${e(val)}" ${val === (v || "") ? "selected" : ""}>${e(lab)}</option>`; }).join("");
+  const RL = ROLES.map(r => [r, ROLE_LABEL[r]]);
+  const sel = (id, k, list, v) => `<select data-id="${id}" data-k="${k}">${opt(list, v)}</select>`;
+  const pend = us.filter(u => (u.role || "pending") === "pending").length;
+  $("view").innerHTML = `<div class="bar"><input id="q" placeholder="Search name or email…"><select id="rf" class="fit"><option value="">All roles</option>${opt(RL)}</select><button class="pri" id="addUser">＋ Add user</button></div>` +
+    (pend ? `<div class="card note">⏳ <b>${pend}</b> account${pend > 1 ? "s are" : " is"} waiting for approval — choose a role in the <b>Role</b> column to activate ${pend > 1 ? "them" : "it"}.</div>` : "") +
+    tbl(["Name","Email","Role","Status","Department","Program","Club ID"], "");
+  const draw = () => {
+    const q = $("q").value.toLowerCase(), rf = $("rf").value;
+    $("view").querySelector("tbody").innerHTML = us.filter(u => (!rf || (u.role || "pending") === rf) && (String(u.name) + " " + u.email).toLowerCase().includes(q)).map(u => `<tr><td data-l="Name">${e(u.name)}</td><td data-l="Email">${e(u.email)}</td>
+     <td data-l="Role">${sel(u.id, "role", RL, u.role || "pending")}</td><td data-l="Status">${sel(u.id, "status", ["active","disabled"], u.status || "active")}</td>
+     <td data-l="Department">${sel(u.id, "department", [["", "—"], ...D], u.department)}</td>
+     <td data-l="Program"><input data-id="${u.id}" data-k="program" value="${e(u.program)}"></td><td data-l="Club ID"><input data-id="${u.id}" data-k="clubId" value="${e(u.clubId)}"></td></tr>`).join("") || `<tr><td class="mu">No users found.</td></tr>`;
+  };
+  draw(); $("q").oninput = draw; $("rf").onchange = draw; $("addUser").onclick = addUser;
+  $("view").onchange = async ev => {
+    const t = ev.target, u = us.find(x => x.id === t.dataset.id);
+    if (!u) return;
+    const k = t.dataset.k, prev = u[k] ?? (k === "status" ? "active" : k === "role" ? "pending" : "");
+    if (u.id === me.id && ((k === "role" && t.value !== "superadmin") || (k === "status" && t.value !== "active"))) { t.value = prev; return alert("You can't remove your own Super Admin access or disable your own account. Ask another Super Admin."); }
+    try {
+      await setDoc(doc(db, "users", u.id), { [k]: t.value }, { merge: true }); u[k] = t.value; toast("Saved ✓");
+      if (k === "role" && prev === "pending") users();
+    } catch (x) { t.value = prev; alert("Could not save: " + x.message); }
+  };
+}
+
+// Super Admin creates an account without being signed out (uses a temporary second Firebase app instance)
+function addUser() {
+  const md = $("modal"); md.hidden = false;
+  const o = (v, l) => `<option value="${e(v)}">${e(l)}</option>`;
+  md.innerHTML = `<form class="card"><h3>Add user</h3>
+   <div><label>Full name</label><input name="name" required></div>
+   <div><label>Email</label><input name="email" type="email" required></div>
+   <div><label>Temporary password (min. 6 characters) — tell the user to keep it safe</label><input name="password" minlength="6" required></div>
+   <div><label>Role</label><select name="role">${ROLES.filter(r => r !== "pending").map(r => o(r, ROLE_LABEL[r])).join("")}</select></div>
+   <div><label>Department (chairpersons / faculty)</label><select name="department"><option value="">—</option>${D.map(d => o(d, d)).join("")}</select></div>
+   <div><label>Program (students, e.g. BSCS)</label><input name="program"></div>
+   <div><label>Club ID (club advisers)</label><input name="clubId"></div>
+   <small class="mu" id="aumsg"></small>
+   <div class="row"><button type="button" id="cx">Cancel</button><button class="pri">Create user</button></div></form>`;
+  $("cx").onclick = () => md.hidden = true;
+  md.firstChild.onsubmit = async ev => {
+    ev.preventDefault();
+    const f = ev.target.elements, btn = ev.submitter, app2 = initializeApp(firebaseConfig, "sec" + Date.now());
+    btn.disabled = true; $("aumsg").textContent = "Creating…";
+    try {
+      const a2 = getAuth(app2), email = f.email.value.trim();
+      const c = await cu(a2, email, f.password.value);
+      await setDoc(doc(db, "users", c.user.uid), { name: f.name.value.trim(), email, role: f.role.value, status: "active", department: f.department.value, program: f.program.value.trim(), clubId: f.clubId.value.trim(), createdAt: serverTimestamp() });
+      await signOut(a2);
+      md.hidden = true; toast("User created ✓"); users();
+    } catch (x) { $("aumsg").textContent = x.code + " – " + x.message; btn.disabled = false; }
+    finally { deleteApp(app2).catch(() => {}); }
+  };
 }
 
 const X = { dash, curr, cash, users };
