@@ -81,3 +81,17 @@ select option{background:var(--bg);color:var(--tx)}
 #nav a{position:relative}
 #nav a .bd{margin-left:auto;background:#e5484d;color:#fff;font-style:normal;font-size:11px;font-weight:700;border-radius:99px;padding:1px 7px}
 @media(max-width:800px){#nav a .bd{position:absolute;top:0;right:2px;margin:0}.apps{grid-template-columns:1fr}}
+
+/* ---- v4: admissions form + list ---- */
+#modal form.wide{width:min(820px,100%);gap:14px}
+#modal fieldset{border:1px solid var(--bd);border-radius:12px;padding:12px 14px 14px;margin:0;min-width:0;display:grid;gap:10px}
+#modal legend{font-weight:600;font-size:13px;padding:0 6px;color:var(--ac)}
+.g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.g2 .full{grid-column:1/-1}
+.ckg{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}
+#modal label.ck{display:flex;gap:8px;align-items:center;color:var(--tx);font-size:14px}.ck input{width:auto}
+.row.sticky{position:sticky;bottom:-22px;background:var(--card);padding:12px 0 0;margin-top:0;z-index:2}
+.pill{padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600;border:1px solid var(--bd);white-space:nowrap}
+.pill.pending{background:#e8a31a22;color:#e8a31a}.pill.admitted{background:#2fb87a22;color:#2fb87a}.pill.rejected{background:#e5484d22;color:#e5484d}
+.mini{padding:5px 12px;font-size:13px;white-space:nowrap}
+.app .note{margin:0;font-size:13px}.note.ok{border-color:#2fb87a88}
+@media(max-width:800px){.g2{grid-template-columns:1fr}}

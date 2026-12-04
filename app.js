@@ -22,7 +22,7 @@ const M = [
  {id:"enrollments",t:"Enrollment",i:"📚",r:["registrar","chair","student","dean"],w:["registrar"],c:"enrollments",sc:1,f:[stu,F("code","Subject Code"),F("title","Subject"),term,dep,F("status","Status",["Enrolled","Dropped","Completed"])]},
  {id:"grades",t:"Grades",i:"📝",r:["dean","chair","faculty","student","scholarship"],w:["faculty"],c:"grades",sc:1,f:[stu,F("code","Subject Code"),F("title","Subject"),term,F("grade","Grade","num"),dep]},
  {id:"billing",t:"Billing",i:"🧾",r:["cashier","student","scholarship"],w:["cashier"],c:"billing",sc:1,f:[stu,term,F("amount","Amount","num"),F("status","Status",["Unpaid","Partial","Paid"])]},
- {id:"admissions",t:"Admissions",i:"🧑‍🎓",r:["registrar"],w:["registrar"],c:"admissions",f:[F("name","Applicant"),F("program","Program"),dep,F("status","Status",["Pending","Admitted","Rejected"])]},
+ {id:"admissions",t:"Admissions",i:"🧑‍🎓",r:["registrar"],w:["registrar"],c:"admissions",x:"admissions"},
  {id:"records",t:"Records",i:"🗂️",r:["registrar"],w:["registrar"],c:"records",f:[stu,F("doc","Record / Document"),F("remarks","Remarks","text",1)]},
  {id:"payments",t:"Payments",i:"💳",r:["cashier"],w:["cashier"],c:"payments",f:[stu,F("or","OR No."),F("amount","Amount","num"),F("method","Method",["Cash","GCash","Bank","Check"]),F("date","Date","date")]},
  {id:"cashouts",t:"Cash Out",i:"💸",r:["cashier"],w:["cashier"],c:"cashouts",f:[F("payee","Payee"),F("purpose","Purpose"),F("amount","Amount","num"),F("date","Date","date")]},
@@ -70,11 +70,11 @@ const sum = (a, k) => a.reduce((t, x) => t + (+x[k] || 0), 0);
 // ---- Views
 async function grid(m) {
   const rows = await list(m), w = can(m);
-  $("view").innerHTML = `<div class="bar"><input id="q" placeholder="Search…">${w ? '<button class="pri" id="add">＋ Add</button>' : ""}</div>` +
-    tbl(m.f.map(f => f.l), "") ;
+  $("view").innerHTML = `<div class="bar"><input id="q" placeholder="Filter this list…">${w ? '<button class="pri" id="add">＋ New record</button>' : ""}</div>` +
+    tbl([...m.f.map(f => f.l), ...(w ? [""] : [])], "");
   const draw = q => {
     $("view").querySelector("tbody").innerHTML = rows.filter(r => JSON.stringify(r).toLowerCase().includes(q)).map(r =>
-      `<tr data-id="${r.id}">${m.f.map(f => `<td data-l="${e(f.l)}">${e(val(r, f))}</td>`).join("")}</tr>`).join("") ||
+      `<tr data-id="${r.id}">${m.f.map(f => `<td data-l="${e(f.l)}">${e(val(r, f))}</td>`).join("")}${w ? '<td data-l=""><button class="mini">✎ Edit</button></td>' : ""}</tr>`).join("") ||
       `<tr><td class="mu">No records yet.</td></tr>`;
   };
   draw(""); $("q").oninput = ev => draw(ev.target.value.toLowerCase());
@@ -161,13 +161,16 @@ async function users() {
 
   // ---------- TAB 1: applications waiting for approval ----------
   if (ut === "pending") {
+    let adm = []; try { adm = (await getDocs(collection(db, "admissions"))).docs.map(d => d.data()); } catch (x) {}
+    const mt = u => adm.find(a => a.status === "Admitted" && String(a.email || "").toLowerCase() === String(u.email || "").toLowerCase());
     const AR = ROLES.filter(r => r !== "pending" && r !== "superadmin").map(r => [r, ROLE_LABEL[r]]);
     $("tab").innerHTML = pend.length ? `<div class="apps">${pend.map(u => `<div class="card app" data-id="${u.id}">
       <div class="who"><b>${e(u.name)}</b><span>${e(u.email)}</span><small class="mu">Applied ${u.createdAt?.seconds ? new Date(u.createdAt.seconds * 1000).toLocaleDateString() : "recently"}</small></div>
+      ${mt(u) ? `<div class="card note ok">✓ Matches admitted application <b>${e(mt(u).appNo || "")}</b> — ${e(mt(u).program)} (${e(short(mt(u).dept))})</div>` : ""}
       <div class="fields">
-        <div><label>Assign role *</label><select class="ar"><option value="">Choose role…</option>${opt(AR)}</select></div>
-        <div class="fd" hidden><label>Department</label><select class="adp">${opt([["", "—"], ...D])}</select></div>
-        <div class="fp" hidden><label>Program (e.g. BSCS)</label><input class="apr"></div>
+        <div><label>Assign role *</label><select class="ar"><option value="">Choose role…</option>${opt(AR, mt(u) ? "student" : "")}</select></div>
+        <div class="fd" ${mt(u) ? "" : "hidden"}><label>Department</label><select class="adp">${opt([["", "—"], ...D], mt(u)?.dept)}</select></div>
+        <div class="fp" ${mt(u) ? "" : "hidden"}><label>Program (e.g. BSCS)</label><input class="apr" value="${e(mt(u)?.program)}"></div>
         <div class="fc" hidden><label>Club ID *</label><input class="acl"></div>
       </div>
       <div class="row"><button class="danger rej">✕ Reject</button><button class="pri apv">✓ Approve</button></div></div>`).join("")}</div>`
@@ -190,7 +193,8 @@ async function users() {
           if (role === "chair" && !department) return alert("A Department Chairperson needs a department.");
           if (role === "adviser" && !clubId) return alert("A Club Adviser needs a Club ID.");
           btn.disabled = true;
-          await save(u, { role, status: "active", department, program, clubId, approvedBy: me.id });
+          const a = role === "student" ? mt(u) : null;
+          await save(u, { role, status: "active", department, program, clubId, approvedBy: me.id, ...(a && a.studentNo ? { studentNo: a.studentNo } : {}) });
           toast("Approved ✓ " + u.name + " can now log in");
         } else if (btn.classList.contains("rej")) {
           if (!confirm("Reject the registration of " + u.name + " (" + u.email + ")?")) return;
@@ -258,7 +262,128 @@ function addUser() {
   };
 }
 
-const X = { dash, curr, cash, users };
+// =====================================================================
+// ADMISSIONS (Registrar): full application form + clear list with filters
+// =====================================================================
+// Program names are SUGGESTIONS for the Program box (the registrar can also type any program).
+// Edit this list so it matches RC-AKIC's official program offerings.
+const PROGRAMS = {
+  "Department of Biology": ["BS Biology"],
+  "Department of Accountancy": ["BS Accountancy", "BS Management Accounting"],
+  "Department of International Relations": ["AB International Relations"],
+  "Department of Education": ["BEEd (Elementary Education)", "BSEd (Secondary Education)"],
+  "Department of Computer Studies": ["BS Information Technology", "BS Computer Science"],
+  "Department of Engineering": ["BS Civil Engineering", "BS Computer Engineering"],
+  "Department of Criminology": ["BS Criminology"]
+};
+const STRANDS = ["STEM", "ABM", "HUMSS", "GAS", "TVL", "Arts and Design", "Sports", "Other"];
+const REQ_ALL = ["PSA Birth Certificate", "Form 138 / SHS Report Card", "Good Moral Certificate", "2x2 ID Photos"];
+const REQ_TRF = ["Transcript of Records (TOR)", "Honorable Dismissal / Transfer Credential"];
+const short = d => String(d || "").replace("Department of ", "");
+
+async function admissions() {
+  const m = mods.find(x => x.id === "admissions"), w = can(m), rows = await list(m);
+  let tab = "All";
+  const TABS = ["All", "Pending", "Admitted", "Rejected"];
+  $("view").innerHTML = `<div class="tabs" id="at"></div><div class="bar"><input id="q" placeholder="Filter by name, program, app no. or email…"><select id="df" class="fit"><option value="">All departments</option>${D.map(d => `<option value="${e(d)}">${e(short(d))}</option>`).join("")}</select>${w ? '<button class="pri" id="add">＋ New application</button>' : ""}</div>` +
+    tbl(["App No.", "Applicant", "Type", "Department", "Program", "Entry", "Status", ""], "");
+  const draw = () => {
+    const q = $("q").value.toLowerCase(), df = $("df").value;
+    $("at").innerHTML = TABS.map(t => `<button data-t="${t}" class="${t === tab ? "on" : ""}">${t} <b>${t === "All" ? rows.length : rows.filter(r => (r.status || "Pending") === t).length}</b></button>`).join("");
+    const vis = rows.filter(r => (tab === "All" || (r.status || "Pending") === tab) && (!df || r.dept === df) && JSON.stringify(r).toLowerCase().includes(q));
+    $("view").querySelector("tbody").innerHTML = vis.map(r => `<tr data-id="${r.id}">
+      <td data-l="App No."><span class="mu">${e(r.appNo || "—")}</span></td><td data-l="Applicant"><b>${e(r.name)}</b></td>
+      <td data-l="Type">${e(r.type || "Freshman")}</td><td data-l="Department">${e(short(r.dept))}</td><td data-l="Program">${e(r.program)}</td>
+      <td data-l="Entry">${e((r.yearLevel || "") + (r.entryTerm ? " · " + r.entryTerm : ""))}</td>
+      <td data-l="Status"><span class="pill ${e((r.status || "Pending").toLowerCase())}">${e(r.status || "Pending")}</span></td>
+      <td data-l=""><button class="mini">${w ? "Open / Edit" : "View"}</button></td></tr>`).join("") || `<tr><td class="mu">No applications found.</td></tr>`;
+  };
+  draw();
+  $("at").onclick = ev => { const b = ev.target.closest("button"); if (b) { tab = b.dataset.t; draw(); } };
+  $("q").oninput = draw; $("df").onchange = draw;
+  if (w) {
+    $("add").onclick = () => admForm(null, rows);
+    $("view").querySelector("tbody").onclick = ev => { const tr = ev.target.closest("tr[data-id]"); if (tr) admForm(rows.find(r => r.id === tr.dataset.id), rows); };
+  }
+}
+
+function admForm(row, rows) {
+  const y = new Date().getFullYear();
+  const r = { type: "Freshman", yearLevel: "1st Year", entryTerm: "1st Trimester", schoolYear: `${y}-${y + 1}`, nationality: "Filipino", status: "Pending", ...row };
+  const md = $("modal"), v = k => e(r[k]);
+  const inp = (k, l, o = {}) => `<div class="${o.c || ""}"><label>${l}${o.req ? " *" : ""}</label><input name="${k}" type="${o.t || "text"}" value="${v(k)}" ${o.req ? "required" : ""} ${o.x || ""}></div>`;
+  const sl = (k, l, list, o = {}) => `<div><label>${l}${o.req ? " *" : ""}</label><select name="${k}" ${o.req ? "required" : ""}>${o.ph ? `<option value="">${o.ph}</option>` : ""}${list.map(x => `<option ${r[k] === x ? "selected" : ""}>${e(x)}</option>`).join("")}</select></div>`;
+  const chk = a => a.map(x => `<label class="ck"><input type="checkbox" name="reqs" value="${e(x)}" ${(r.reqs || []).includes(x) ? "checked" : ""}> ${e(x)}</label>`).join("");
+  md.hidden = false;
+  md.innerHTML = `<form class="card wide"><h3>${row ? "Application " + e(r.appNo || "") + " — " + e(r.name) : "New admission application"}</h3>
+   <fieldset><legend>1 · Admission details</legend><div class="g2">
+     ${sl("type", "Applicant type", ["Freshman", "Transferee"], { req: 1 })}
+     ${sl("dept", "Department", D, { req: 1, ph: "Select department…" })}
+     <div><label>Program / course *</label><input name="program" list="plist" value="${v("program")}" required autocomplete="off" placeholder="Pick a suggestion or type"><datalist id="plist"></datalist></div>
+     ${sl("yearLevel", "Year level entering", ["1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year"], { req: 1 })}
+     ${sl("entryTerm", "Entry term", T, { req: 1 })}
+     ${inp("schoolYear", "School year", { req: 1, x: 'placeholder="2026-2027"' })}
+   </div></fieldset>
+   <fieldset><legend>2 · Personal information</legend><div class="g2">
+     ${inp("lastName", "Last name", { req: 1 })}${inp("firstName", "First name", { req: 1 })}
+     ${inp("middleName", "Middle name")}${inp("suffix", "Suffix (Jr., III …)")}
+     ${sl("sex", "Sex", ["Female", "Male"], { req: 1, ph: "Select…" })}${inp("birthDate", "Date of birth", { t: "date", req: 1 })}
+     ${inp("birthPlace", "Place of birth")}${sl("civilStatus", "Civil status", ["Single", "Married", "Other"])}
+     ${inp("nationality", "Nationality")}${inp("lrn", "LRN (Learner Reference No.)", { x: 'inputmode="numeric" maxlength="12"' })}
+   </div></fieldset>
+   <fieldset><legend>3 · Contact and parent / guardian</legend><div class="g2">
+     ${inp("mobile", "Mobile number", { req: 1, t: "tel" })}${inp("email", "Email (the student will register with this email)", { req: 1, t: "email" })}
+     ${inp("address", "Home address (house no., street, barangay)", { req: 1, c: "full" })}
+     ${inp("city", "City / municipality")}${inp("province", "Province")}
+     ${inp("guardianName", "Parent / guardian name", { req: 1 })}${inp("guardianRelation", "Relationship")}${inp("guardianMobile", "Guardian mobile number")}
+   </div></fieldset>
+   <fieldset><legend>4 · Senior High School</legend><div class="g2">
+     ${inp("shsName", "Senior High School graduated from", { req: 1, c: "full" })}
+     ${sl("shsStrand", "Strand", STRANDS, { ph: "Select…" })}${inp("shsYear", "Year graduated", { req: 1, t: "number", x: `min="1990" max="${y + 1}"` })}
+     ${inp("shsAve", "General average (optional)", { t: "number", x: 'step="any" min="0" max="100"' })}
+   </div></fieldset>
+   <fieldset id="trf"><legend>5 · Previous college (transferees only)</legend><div class="g2">
+     ${inp("prevSchool", "College / university transferring from", { c: "full" })}
+     ${inp("prevProgram", "Program taken")}${inp("prevLastTerm", "Last term attended (e.g. 2nd Sem AY 2025-2026)")}
+     ${inp("prevUnits", "Units earned (if known)", { t: "number", x: 'step="any" min="0"' })}${inp("prevReason", "Reason for transfer")}
+   </div></fieldset>
+   <fieldset><legend>Requirements submitted</legend><div class="ckg">${chk(REQ_ALL)}</div><div class="ckg" id="trq">${chk(REQ_TRF)}</div></fieldset>
+   <fieldset><legend>Registrar</legend><div class="g2">
+     ${sl("status", "Application status", ["Pending", "Admitted", "Rejected"], { req: 1 })}${inp("studentNo", "Student number (assign when admitted)")}
+     ${inp("remarks", "Registrar's remarks", { c: "full" })}
+   </div></fieldset>
+   <div class="row sticky"><button type="button" id="cx">Cancel</button>${row ? '<button type="button" id="del" class="danger">Delete</button>' : ""}<button class="pri">Save application</button></div></form>`;
+  const fm = md.firstChild, el = fm.elements;
+  const sync = () => {
+    const t = el.type.value === "Transferee";
+    $("trf").hidden = !t; $("trq").hidden = !t; el.prevSchool.required = t;
+    $("plist").innerHTML = (PROGRAMS[el.dept.value] || []).map(p => `<option value="${e(p)}">`).join("");
+  };
+  el.type.onchange = el.dept.onchange = sync; sync();
+  $("cx").onclick = () => md.hidden = true;
+  if (row) $("del").onclick = async () => { if (confirm("Delete this application permanently?")) { await deleteDoc(doc(db, "admissions", row.id)); md.hidden = true; show(cur); } };
+  fm.onsubmit = async ev => {
+    ev.preventDefault();
+    const d = {}, t = el.type.value === "Transferee";
+    ["type", "dept", "program", "yearLevel", "entryTerm", "schoolYear", "lastName", "firstName", "middleName", "suffix", "sex", "birthDate", "birthPlace", "civilStatus", "nationality", "lrn", "mobile", "email", "address", "city", "province", "guardianName", "guardianRelation", "guardianMobile", "shsName", "shsStrand", "status", "studentNo", "remarks"].forEach(k => d[k] = el[k].value.trim());
+    d.email = d.email.toLowerCase();
+    d.shsYear = +el.shsYear.value; d.shsAve = el.shsAve.value === "" ? "" : +el.shsAve.value;
+    ["prevSchool", "prevProgram", "prevLastTerm", "prevReason"].forEach(k => d[k] = t ? el[k].value.trim() : "");
+    d.prevUnits = t && el.prevUnits.value !== "" ? +el.prevUnits.value : "";
+    d.reqs = [...fm.querySelectorAll("input[name=reqs]:checked")].map(x => x.value);
+    d.name = `${d.lastName}, ${d.firstName} ${d.middleName} ${d.suffix}`.replace(/\s+/g, " ").trim();
+    if (!row && rows.some(x => (d.email && x.email === d.email) || (d.lrn && x.lrn === d.lrn)) && !confirm("An application with the same email or LRN already exists. Save another one anyway?")) return;
+    const miss = [...REQ_ALL, ...(t ? REQ_TRF : [])].filter(x => !d.reqs.includes(x));
+    if (d.status === "Admitted" && miss.length && !confirm("These requirements are not marked as submitted:\n• " + miss.join("\n• ") + "\n\nAdmit anyway?")) return;
+    try {
+      if (row) await setDoc(doc(db, "admissions", row.id), d, { merge: true });
+      else await addDoc(collection(db, "admissions"), { ...d, appNo: "ADM-" + String(y).slice(2) + "-" + Math.floor(1000 + Math.random() * 9000), createdAt: serverTimestamp(), by: me.id });
+      md.hidden = true; toast("Application saved ✓"); show(cur);
+    } catch (x) { alert("Not allowed or failed: " + x.message); }
+  };
+}
+
+const X = { dash, curr, cash, users, admissions };
 async function show(id) {
   const m = mods.find(x => x.id === id) || mods[0]; cur = m?.id;
   document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("on", a.dataset.id === cur));
