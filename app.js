@@ -144,20 +144,74 @@ async function curr() {
   $("view").innerHTML = `<div class="stats">${stat("Passed", n("Passed"))}${stat("Enrolled", n("Enrolled"))}${stat("Remaining", n("Remaining"))}${stat("Failed", n("Failed"))}</div>` +
     tbl(["Year","Term","Code","Title","Units","Grade","Status"], rows.map(r => `<tr>${[r.year,r.term,r.code,r.title,r.units,r.gr,r.st].map((x,i)=>`<td data-l="${["Year","Term","Code","Title","Units","Grade","Status"][i]}">${e(x)}</td>`).join("")}</tr>`).join("") || `<tr><td class="mu">No prospectus found for your program.</td></tr>`);
 }
+let ut = "pending";   // active tab on Users & Access
+const setBadge = n => { const a = document.querySelector('#nav a[data-id="users"]'); if (!a) return; let b = a.querySelector(".bd"); if (!n) return b && b.remove(); if (!b) { b = document.createElement("i"); b.className = "bd"; a.appendChild(b); } b.textContent = n; };
+
 async function users() {
   const us = (await getDocs(collection(db, "users"))).docs.map(d => ({ id: d.id, ...d.data() }));
-  us.sort((a, b) => (a.role === "pending" ? 0 : 1) - (b.role === "pending" ? 0 : 1) || String(a.name).localeCompare(String(b.name)));
+  const isPend = u => (u.role || "pending") === "pending" && u.status !== "rejected";
+  const pend = us.filter(isPend).sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+  setBadge(pend.length);
+  $("view").onchange = null;
+  $("view").innerHTML = `<div class="tabs"><button data-t="pending" class="${ut === "pending" ? "on" : ""}">Pending applications <b>${pend.length}</b></button><button data-t="all" class="${ut === "all" ? "on" : ""}">All users <b>${us.length}</b></button></div><div id="tab"></div>`;
+  $("view").querySelectorAll(".tabs button").forEach(b => b.onclick = () => { ut = b.dataset.t; users(); });
   const opt = (list, v) => list.map(o => { const [val, lab] = Array.isArray(o) ? o : [o, o]; return `<option value="${e(val)}" ${val === (v || "") ? "selected" : ""}>${e(lab)}</option>`; }).join("");
   const RL = ROLES.map(r => [r, ROLE_LABEL[r]]);
+  const save = async (u, patch) => { await setDoc(doc(db, "users", u.id), patch, { merge: true }); Object.assign(u, patch); };
+
+  // ---------- TAB 1: applications waiting for approval ----------
+  if (ut === "pending") {
+    const AR = ROLES.filter(r => r !== "pending" && r !== "superadmin").map(r => [r, ROLE_LABEL[r]]);
+    $("tab").innerHTML = pend.length ? `<div class="apps">${pend.map(u => `<div class="card app" data-id="${u.id}">
+      <div class="who"><b>${e(u.name)}</b><span>${e(u.email)}</span><small class="mu">Applied ${u.createdAt?.seconds ? new Date(u.createdAt.seconds * 1000).toLocaleDateString() : "recently"}</small></div>
+      <div class="fields">
+        <div><label>Assign role *</label><select class="ar"><option value="">Choose role…</option>${opt(AR)}</select></div>
+        <div class="fd" hidden><label>Department</label><select class="adp">${opt([["", "—"], ...D])}</select></div>
+        <div class="fp" hidden><label>Program (e.g. BSCS)</label><input class="apr"></div>
+        <div class="fc" hidden><label>Club ID *</label><input class="acl"></div>
+      </div>
+      <div class="row"><button class="danger rej">✕ Reject</button><button class="pri apv">✓ Approve</button></div></div>`).join("")}</div>`
+      : `<div class="card stat"><b>🎉 All caught up</b><span>No applications waiting. New registrations from the sign-up page will appear here for you to approve or reject.</span></div>`;
+    $("tab").onchange = ev => {
+      if (!ev.target.classList.contains("ar")) return;
+      const c = ev.target.closest(".app"), r = ev.target.value;
+      c.querySelector(".fd").hidden = !["chair", "faculty", "student"].includes(r);
+      c.querySelector(".fp").hidden = r !== "student";
+      c.querySelector(".fc").hidden = r !== "adviser";
+    };
+    $("tab").onclick = async ev => {
+      const btn = ev.target.closest("button"), c = ev.target.closest(".app");
+      if (!btn || !c) return;
+      const u = us.find(x => x.id === c.dataset.id);
+      try {
+        if (btn.classList.contains("apv")) {
+          const role = c.querySelector(".ar").value, department = c.querySelector(".adp").value, program = c.querySelector(".apr").value.trim(), clubId = c.querySelector(".acl").value.trim();
+          if (!role) return alert("Choose a role for " + u.name + " first.");
+          if (role === "chair" && !department) return alert("A Department Chairperson needs a department.");
+          if (role === "adviser" && !clubId) return alert("A Club Adviser needs a Club ID.");
+          btn.disabled = true;
+          await save(u, { role, status: "active", department, program, clubId, approvedBy: me.id });
+          toast("Approved ✓ " + u.name + " can now log in");
+        } else if (btn.classList.contains("rej")) {
+          if (!confirm("Reject the registration of " + u.name + " (" + u.email + ")?")) return;
+          btn.disabled = true;
+          await save(u, { status: "rejected", rejectedBy: me.id });
+          toast("Registration rejected");
+        } else return;
+        users();
+      } catch (x) { btn.disabled = false; alert("Could not save: " + x.message); }
+    };
+    return;
+  }
+
+  // ---------- TAB 2: everyone (edit role / status / scope) ----------
   const sel = (id, k, list, v) => `<select data-id="${id}" data-k="${k}">${opt(list, v)}</select>`;
-  const pend = us.filter(u => (u.role || "pending") === "pending").length;
-  $("view").innerHTML = `<div class="bar"><input id="q" placeholder="Search name or email…"><select id="rf" class="fit"><option value="">All roles</option>${opt(RL)}</select><button class="pri" id="addUser">＋ Add user</button></div>` +
-    (pend ? `<div class="card note">⏳ <b>${pend}</b> account${pend > 1 ? "s are" : " is"} waiting for approval — choose a role in the <b>Role</b> column to activate ${pend > 1 ? "them" : "it"}.</div>` : "") +
-    tbl(["Name","Email","Role","Status","Department","Program","Club ID"], "");
+  us.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  $("tab").innerHTML = `<div class="bar"><input id="q" placeholder="Filter by name or email…"><select id="rf" class="fit"><option value="">All roles</option>${opt(RL)}</select><button class="ghost" id="addUser" title="Only for people who have not registered themselves">＋ Create account manually</button></div>` + tbl(["Name","Email","Role","Status","Department","Program","Club ID"], "");
   const draw = () => {
     const q = $("q").value.toLowerCase(), rf = $("rf").value;
-    $("view").querySelector("tbody").innerHTML = us.filter(u => (!rf || (u.role || "pending") === rf) && (String(u.name) + " " + u.email).toLowerCase().includes(q)).map(u => `<tr><td data-l="Name">${e(u.name)}</td><td data-l="Email">${e(u.email)}</td>
-     <td data-l="Role">${sel(u.id, "role", RL, u.role || "pending")}</td><td data-l="Status">${sel(u.id, "status", ["active","disabled"], u.status || "active")}</td>
+    $("tab").querySelector("tbody").innerHTML = us.filter(u => (!rf || (u.role || "pending") === rf) && (String(u.name) + " " + u.email).toLowerCase().includes(q)).map(u => `<tr><td data-l="Name">${e(u.name)}</td><td data-l="Email">${e(u.email)}</td>
+     <td data-l="Role">${sel(u.id, "role", RL, u.role || "pending")}</td><td data-l="Status">${sel(u.id, "status", ["active", "disabled", "rejected"], u.status || "active")}</td>
      <td data-l="Department">${sel(u.id, "department", [["", "—"], ...D], u.department)}</td>
      <td data-l="Program"><input data-id="${u.id}" data-k="program" value="${e(u.program)}"></td><td data-l="Club ID"><input data-id="${u.id}" data-k="clubId" value="${e(u.clubId)}"></td></tr>`).join("") || `<tr><td class="mu">No users found.</td></tr>`;
   };
@@ -168,8 +222,8 @@ async function users() {
     const k = t.dataset.k, prev = u[k] ?? (k === "status" ? "active" : k === "role" ? "pending" : "");
     if (u.id === me.id && ((k === "role" && t.value !== "superadmin") || (k === "status" && t.value !== "active"))) { t.value = prev; return alert("You can't remove your own Super Admin access or disable your own account. Ask another Super Admin."); }
     try {
-      await setDoc(doc(db, "users", u.id), { [k]: t.value }, { merge: true }); u[k] = t.value; toast("Saved ✓");
-      if (k === "role" && prev === "pending") users();
+      await save(u, { [k]: t.value }); toast("Saved ✓");
+      if ((k === "role" && (prev === "pending" || t.value === "pending")) || (k === "status" && (prev === "rejected" || t.value === "rejected"))) users();
     } catch (x) { t.value = prev; alert("Could not save: " + x.message); }
   };
 }
@@ -239,10 +293,12 @@ onAuthStateChanged(auth, async u => { try {
   let s = await getDoc(ref);
   if (!s.exists()) { await setDoc(ref, { name: $("name").value || u.email, email: u.email, role: "pending", status: "active", createdAt: serverTimestamp() }); s = await getDoc(ref); }
   me = { id: u.uid, ...s.data() };
-  if (me.status === "disabled") { alert("Your account is disabled."); return signOut(auth); }
-  if (me.role === "pending") { alert("Registration received. Please wait for the Super Admin to approve your account, then log in again."); return signOut(auth); }
+  if (me.status === "disabled") { alert("Your account is disabled. Please contact the school administrator."); return signOut(auth); }
+  if (me.status === "rejected") { alert("Your registration was not approved. Please contact the school administrator."); return signOut(auth); }
+  if (me.role === "pending") { alert("Registration received. The administrator will review your application. You can log in once it has been approved."); return signOut(auth); }
   mods = M.filter(m => isSuper() || m.r.includes(me.role));
   $("who").textContent = `${me.name} · ${me.role}`;
   $("nav").innerHTML = `<h1>ONE-<b>AKIC</b></h1>` + mods.map(m => `<a href="#${m.id}" data-id="${m.id}"><span>${m.i}</span>${e(m.t)}</a>`).join("");
+  if (isSuper()) getDocs(query(collection(db, "users"), where("role", "==", "pending"))).then(r => setBadge(r.docs.filter(d => d.data().status !== "rejected").length)).catch(() => {});
   show(location.hash.slice(1));
 } catch (x) { alert("Startup error: " + x.message); console.error(x); } });

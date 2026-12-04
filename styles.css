@@ -67,3 +67,17 @@ select option{background:var(--bg);color:var(--tx)}
 .note{padding:12px 16px;margin-bottom:14px;border-color:var(--lb)}
 .toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:30;padding:10px 18px;border-radius:99px;background:linear-gradient(135deg,var(--ac),var(--ac2));color:var(--onac);font-weight:600;box-shadow:var(--sh)}
 @media(max-width:800px){.tw select,.tw input{min-width:0;max-width:62%}.bar #q{flex-basis:100%}}
+
+/* ---- v3: approval queue ---- */
+.tabs{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+.tabs button{display:flex;gap:8px;align-items:center}
+.tabs button.on{background:linear-gradient(135deg,var(--ac),var(--ac2));color:var(--onac);border:0;font-weight:600}
+.tabs b{background:var(--bd);border-radius:99px;padding:0 8px;font-size:12px}.tabs button.on b{background:#0003}
+.apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+.app{padding:18px;display:grid;gap:14px;align-content:start}
+.app .who{display:grid;gap:2px}.app .who b{font-size:17px}.app .who span{color:var(--mu);font-size:14px}
+.app .fields{display:grid;gap:10px}.app label{font-size:12px;color:var(--mu)}
+.ghost{background:transparent}
+#nav a{position:relative}
+#nav a .bd{margin-left:auto;background:#e5484d;color:#fff;font-style:normal;font-size:11px;font-weight:700;border-radius:99px;padding:1px 7px}
+@media(max-width:800px){#nav a .bd{position:absolute;top:0;right:2px;margin:0}.apps{grid-template-columns:1fr}}
