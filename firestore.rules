@@ -6,7 +6,7 @@ service cloud.firestore {
     // ---------- helpers ----------
     function authed()  { return request.auth != null; }
     function prof()    { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
-    function live()    { return authed() && prof().get('status', 'active') != 'disabled' && prof().get('role', 'pending') != 'pending'; }
+    function live()    { return authed() && prof().get('status', 'active') != 'disabled' && prof().get('status', 'active') != 'rejected' && prof().get('role', 'pending') != 'pending'; }
     function role()    { return prof().get('role', 'pending'); }
     function isRole(r) { return live() && role() == r; }
     function isSuper() { return isRole('superadmin'); }
