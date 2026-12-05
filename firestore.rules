@@ -1,5 +1,7 @@
 rules_version = '2';
 // ONE-AKIC security rules. The website only HIDES menus; these rules are what actually enforce access.
+// Each module has DEFAULT roles (below). The Super Admin can override them per role in the app
+// (Access Control page -> stored in config/access as grants["role__module"] = none | view | edit).
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -10,129 +12,156 @@ service cloud.firestore {
     function role()    { return prof().get('role', 'pending'); }
     function isRole(r) { return live() && role() == r; }
     function isSuper() { return isRole('superadmin'); }
-    // Super Admin always passes; otherwise the user's role must be in the list
-    function staff(roles) { return live() && (role() == 'superadmin' || role() in roles); }
     function myDept()  { return prof().get('department', '-'); }
     function myClub()  { return prof().get('clubId', '-'); }
+
+    // ---------- Super Admin access grants ----------
+    function grants() {
+      return exists(/databases/$(database)/documents/config/access)
+        ? get(/databases/$(database)/documents/config/access).data.get('grants', {})
+        : {};
+    }
+    function g(mod)   { return grants().get(role() + '__' + mod, 'default'); }
+    // rd / wr: may this user read / write module `mod`?  d = roles that have it by default
+    function rd(mod, d) { return isSuper() || (live() && (g(mod) in ['view', 'edit'] || (g(mod) == 'default' && role() in d))); }
+    function wr(mod, d) { return isSuper() || (live() && (g(mod) == 'edit' || (g(mod) == 'default' && role() in d))); }
+    function ov(mod)    { return live() && g(mod) == 'edit'; }                       // explicitly granted edit
+    function own(mod, r){ return live() && role() == r && g(mod) == 'default'; }     // default (own-records-only) access for role r
+
+    // ---------- config (access grants): everyone signed in can read, only Super Admin writes ----------
+    match /config/{id} {
+      allow read: if authed();
+      allow write: if isSuper();
+    }
 
     // ---------- users ----------
     match /users/{uid} {
       allow get: if (authed() && request.auth.uid == uid) || isSuper();
       // staff may list student/faculty accounts (for the student / faculty pickers in forms)
-      allow list: if isSuper()
-                  || (staff(['registrar','cashier','dean','faculty','scholarship']) && resource.data.role in ['student','faculty']);
-      // self-registration: can only create OWN profile as "pending"; Super Admin can create any profile
-      allow create: if (authed() && request.auth.uid == uid
-                        && request.resource.data.role == 'pending'
+      allow list: if isSuper() || (live() && role() != 'student' && resource.data.role in ['student', 'faculty']);
+      // No self-registration. Super Admin creates any profile; the Registrar creates STUDENT profiles (Admissions page)
+      allow create: if isSuper()
+                    || (wr('admissions', ['registrar'])
+                        && request.resource.data.role == 'student'
                         && request.resource.data.status == 'active'
-                        && request.resource.data.email == request.auth.token.email
-                        && request.resource.data.keys().hasOnly(['name','email','role','status','createdAt']))
-                    || isSuper();
-      allow update, delete: if isSuper();
+                        && request.resource.data.mustChangePassword == true
+                        && request.resource.data.email == request.resource.data.email.lower()
+                        && request.resource.data.keys().hasOnly(['name','email','role','status','department','program','clubId','studentNo','admissionId','mustChangePassword','createdAt','createdBy']));
+      // a user may only switch their OWN "must change password" flag off (after changing the password)
+      allow update: if isSuper()
+                    || (authed() && request.auth.uid == uid
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword'])
+                        && request.resource.data.mustChangePassword == false);
+      allow delete: if isSuper();
     }
 
     // ---------- Registrar ----------
-    match /admissions/{id} { allow read: if staff(['registrar','admin']); allow write: if staff(['registrar']); }
-    match /records/{id}    { allow read, write: if staff(['registrar']); }
+    match /admissions/{id} { allow read: if rd('admissions', ['registrar','admin']); allow write: if wr('admissions', ['registrar']); }
+    match /records/{id}    { allow read: if rd('records', ['registrar']);            allow write: if wr('records', ['registrar']); }
     match /enrollments/{id} {
-      allow read: if staff(['registrar','dean','admin'])
-                  || (isRole('chair')   && resource.data.dept == myDept())
-                  || (isRole('student') && resource.data.studentUid == request.auth.uid);
-      allow write: if staff(['registrar']);
+      allow read: if rd('enrollments', ['registrar','dean','admin'])
+                  || (own('enrollments','chair')   && resource.data.dept == myDept())
+                  || (own('enrollments','student') && resource.data.studentUid == request.auth.uid);
+      allow write: if wr('enrollments', ['registrar']);
+    }
+
+    // ---------- Dean's Office: programs and their courses (prospectus) ----------
+    match /programs/{id} {
+      allow read:  if rd('programs', ['dean','registrar','chair']);
+      allow write: if wr('programs', ['dean']);
     }
     match /prospectus/{id} {
-      allow read: if staff(['registrar','dean','chair','faculty','student','admin']);
-      allow write: if staff(['registrar','dean']);
+      allow read:  if rd('prospectus', ['registrar','dean','chair','faculty','student','admin']);
+      allow write: if wr('prospectus', ['dean']);
+    }
+    match /offerings/{id} {
+      allow read: if rd('offerings', ['dean','admin']) || (own('offerings','chair') && resource.data.dept == myDept());
+      allow write: if wr('offerings', ['dean']);
+    }
+    match /schedules/{id} {
+      allow read: if rd('schedules', ['dean','admin']) || (own('schedules','chair') && resource.data.dept == myDept());
+      allow write: if wr('schedules', ['dean']);
+    }
+    match /handling/{id} {
+      allow read: if rd('handling', ['dean','admin'])
+                  || (own('handling','chair')   && resource.data.dept == myDept())
+                  || (own('handling','faculty') && resource.data.facultyUid == request.auth.uid);
+      allow write: if wr('handling', ['dean']);
     }
 
     // ---------- Cashier ----------
     match /billing/{id} {
-      allow read: if staff(['cashier','scholarship','admin'])
-                  || (isRole('student') && resource.data.studentUid == request.auth.uid);
-      allow write: if staff(['cashier']);
+      allow read: if rd('billing', ['cashier','scholarship','admin'])
+                  || (own('billing','student') && resource.data.studentUid == request.auth.uid);
+      allow write: if wr('billing', ['cashier']);
     }
-    match /payments/{id} { allow read: if staff(['cashier','admin']); allow write: if staff(['cashier']); }
-    match /cashouts/{id} { allow read: if staff(['cashier','admin']); allow write: if staff(['cashier']); }
+    match /payments/{id} { allow read: if rd('payments', ['cashier','admin']); allow write: if wr('payments', ['cashier']); }
+    match /cashouts/{id} { allow read: if rd('cashouts', ['cashier','admin']); allow write: if wr('cashouts', ['cashier']); }
 
     // ---------- HR ----------
-    match /employees/{id}  { allow read: if staff(['hr','admin']); allow write: if staff(['hr']); }
-    match /attendance/{id} { allow read, write: if staff(['hr']); }
-    match /leaves/{id}     { allow read, write: if staff(['hr']); }
-    match /payroll/{id}    { allow read: if staff(['hr','cashier','admin']); allow write: if staff(['hr']); }
+    match /employees/{id}  { allow read: if rd('employees', ['hr','admin']);  allow write: if wr('employees', ['hr']); }
+    match /attendance/{id} { allow read: if rd('attendance', ['hr']);         allow write: if wr('attendance', ['hr']); }
+    match /leaves/{id}     { allow read: if rd('leaves', ['hr']);             allow write: if wr('leaves', ['hr']); }
+    match /payroll/{id}    { allow read: if rd('payroll', ['hr','cashier','admin']); allow write: if wr('payroll', ['hr']); }
 
-    // ---------- Dean's Office ----------
-    match /offerings/{id} {
-      allow read: if staff(['dean','admin']) || (isRole('chair') && resource.data.dept == myDept());
-      allow write: if staff(['dean']);
-    }
-    match /schedules/{id} {
-      allow read: if staff(['dean','admin']) || (isRole('chair') && resource.data.dept == myDept());
-      allow write: if staff(['dean']);
-    }
-    match /handling/{id} {
-      allow read: if staff(['dean','admin'])
-                  || (isRole('chair')   && resource.data.dept == myDept())
-                  || (isRole('faculty') && resource.data.facultyUid == request.auth.uid);
-      allow write: if staff(['dean']);
-    }
-
-    // ---------- Grades ----------
+    // ---------- Grades (faculty write their own) ----------
     match /grades/{id} {
-      allow read: if staff(['dean','scholarship','admin'])
-                  || (isRole('chair')   && resource.data.dept == myDept())
-                  || (isRole('faculty') && resource.data.facultyUid == request.auth.uid)
-                  || (isRole('student') && resource.data.studentUid == request.auth.uid);
-      allow create: if isSuper() || (isRole('faculty') && request.resource.data.facultyUid == request.auth.uid);
-      allow update: if isSuper() || (isRole('faculty') && resource.data.facultyUid == request.auth.uid
-                                     && request.resource.data.facultyUid == request.auth.uid);
-      allow delete: if isSuper() || (isRole('faculty') && resource.data.facultyUid == request.auth.uid);
+      allow read: if rd('grades', ['dean','scholarship','admin'])
+                  || (own('grades','chair')   && resource.data.dept == myDept())
+                  || (own('grades','faculty') && resource.data.facultyUid == request.auth.uid)
+                  || (own('grades','student') && resource.data.studentUid == request.auth.uid);
+      allow create: if isSuper() || ov('grades') || (own('grades','faculty') && request.resource.data.facultyUid == request.auth.uid);
+      allow update: if isSuper() || ov('grades') || (own('grades','faculty') && resource.data.facultyUid == request.auth.uid
+                                                      && request.resource.data.facultyUid == request.auth.uid);
+      allow delete: if isSuper() || ov('grades') || (own('grades','faculty') && resource.data.facultyUid == request.auth.uid);
     }
 
     // ---------- Faculty ----------
     match /lessonplans/{id} {
-      allow read, delete: if isSuper() || (isRole('faculty') && resource.data.facultyUid == request.auth.uid);
-      allow create: if isSuper() || (isRole('faculty') && request.resource.data.facultyUid == request.auth.uid);
-      allow update: if isSuper() || (isRole('faculty') && resource.data.facultyUid == request.auth.uid
-                                     && request.resource.data.facultyUid == request.auth.uid);
+      allow read:   if rd('lessonplans', []) || (own('lessonplans','faculty') && resource.data.facultyUid == request.auth.uid);
+      allow create: if isSuper() || ov('lessonplans') || (own('lessonplans','faculty') && request.resource.data.facultyUid == request.auth.uid);
+      allow update: if isSuper() || ov('lessonplans') || (own('lessonplans','faculty') && resource.data.facultyUid == request.auth.uid
+                                                           && request.resource.data.facultyUid == request.auth.uid);
+      allow delete: if isSuper() || ov('lessonplans') || (own('lessonplans','faculty') && resource.data.facultyUid == request.auth.uid);
     }
 
-    // ---------- Department Chairperson (only their own department's rows) ----------
+    // ---------- Department Chairperson (only their own department's rows by default) ----------
     match /deptActivities/{id} {
-      allow read:   if staff(['admin']) || (isRole('chair') && resource.data.dept == myDept());
-      allow create: if isSuper() || (isRole('chair') && request.resource.data.dept == myDept());
-      allow update: if isSuper() || (isRole('chair') && resource.data.dept == myDept() && request.resource.data.dept == myDept());
-      allow delete: if isSuper() || (isRole('chair') && resource.data.dept == myDept());
+      allow read:   if rd('deptact', ['admin']) || (own('deptact','chair') && resource.data.dept == myDept());
+      allow create: if isSuper() || ov('deptact') || (own('deptact','chair') && request.resource.data.dept == myDept());
+      allow update: if isSuper() || ov('deptact') || (own('deptact','chair') && resource.data.dept == myDept() && request.resource.data.dept == myDept());
+      allow delete: if isSuper() || ov('deptact') || (own('deptact','chair') && resource.data.dept == myDept());
     }
 
     // ---------- Scholarship ----------
-    match /scholarships/{id} { allow read: if staff(['scholarship','admin']); allow write: if staff(['scholarship']); }
+    match /scholarships/{id} { allow read: if rd('scholar', ['scholarship','admin']); allow write: if wr('scholar', ['scholarship']); }
 
-    // ---------- Club Advisers (each adviser only sees their own club) ----------
-    function ownClub()    { return isRole('adviser') && resource.data.clubId == myClub(); }
-    function newOwnClub() { return isRole('adviser') && request.resource.data.clubId == myClub(); }
+    // ---------- Club Advisers (each adviser only sees their own club by default) ----------
+    function ownClub(mod)    { return own(mod,'adviser') && resource.data.clubId == myClub(); }
+    function newOwnClub(mod) { return own(mod,'adviser') && request.resource.data.clubId == myClub(); }
     match /clubActivities/{id} {
-      allow read:   if staff(['admin']) || ownClub();
-      allow create: if isSuper() || newOwnClub();
-      allow update: if isSuper() || (ownClub() && newOwnClub());
-      allow delete: if isSuper() || ownClub();
+      allow read:   if rd('clubact', ['admin']) || ownClub('clubact');
+      allow create: if isSuper() || ov('clubact') || newOwnClub('clubact');
+      allow update: if isSuper() || ov('clubact') || (ownClub('clubact') && newOwnClub('clubact'));
+      allow delete: if isSuper() || ov('clubact') || ownClub('clubact');
     }
     match /clubAnnouncements/{id} {
-      allow read:   if isSuper() || ownClub();
-      allow create: if isSuper() || newOwnClub();
-      allow update: if isSuper() || (ownClub() && newOwnClub());
-      allow delete: if isSuper() || ownClub();
+      allow read:   if rd('clubann', []) || ownClub('clubann');
+      allow create: if isSuper() || ov('clubann') || newOwnClub('clubann');
+      allow update: if isSuper() || ov('clubann') || (ownClub('clubann') && newOwnClub('clubann'));
+      allow delete: if isSuper() || ov('clubann') || ownClub('clubann');
     }
     match /clubMembers/{id} {
-      allow read:   if isSuper() || ownClub();
-      allow create: if isSuper() || newOwnClub();
-      allow update: if isSuper() || (ownClub() && newOwnClub());
-      allow delete: if isSuper() || ownClub();
+      allow read:   if rd('clubmem', []) || ownClub('clubmem');
+      allow create: if isSuper() || ov('clubmem') || newOwnClub('clubmem');
+      allow update: if isSuper() || ov('clubmem') || (ownClub('clubmem') && newOwnClub('clubmem'));
+      allow delete: if isSuper() || ov('clubmem') || ownClub('clubmem');
     }
     match /clubExpenses/{id} {
-      allow read:   if isSuper() || ownClub();
-      allow create: if isSuper() || newOwnClub();
-      allow update: if isSuper() || (ownClub() && newOwnClub());
-      allow delete: if isSuper() || ownClub();
+      allow read:   if rd('clubexp', []) || ownClub('clubexp');
+      allow create: if isSuper() || ov('clubexp') || newOwnClub('clubexp');
+      allow update: if isSuper() || ov('clubexp') || (ownClub('clubexp') && newOwnClub('clubexp'));
+      allow delete: if isSuper() || ov('clubexp') || ownClub('clubexp');
     }
 
     // everything else is denied by default

@@ -1,8 +1,8 @@
 import { auth, db, firebaseConfig } from "./firebase-config.js";
 const U = "https://www.gstatic.com/firebasejs/10.12.2/";
-const { createUserWithEmailAndPassword: cu, signInWithEmailAndPassword: si, signOut, onAuthStateChanged, getAuth } = await import(U + "firebase-auth.js");
+const { createUserWithEmailAndPassword: cu, signInWithEmailAndPassword: si, signOut, onAuthStateChanged, getAuth, sendPasswordResetEmail, updatePassword, reauthenticateWithCredential, EmailAuthProvider, deleteUser } = await import(U + "firebase-auth.js");
 const { initializeApp, deleteApp } = await import(U + "firebase-app.js");
-const { collection, addDoc, setDoc, doc, getDoc, getDocs, deleteDoc, query, where, serverTimestamp } = await import(U + "firebase-firestore.js");
+const { collection, addDoc, setDoc, doc, getDoc, getDocs, deleteDoc, query, where, serverTimestamp, deleteField } = await import(U + "firebase-firestore.js");
 
 const $ = i => document.getElementById(i);
 const e = s => String(s ?? "").replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`);
@@ -35,19 +35,23 @@ const M = [
  {id:"schedules",t:"Class Schedule",i:"🗓️",r:["dean","chair"],w:["dean"],c:"schedules",sc:1,f:[F("code","Subject Code"),F("day","Day",["Mon","Tue","Wed","Thu","Fri","Sat"]),F("time","Time"),F("room","Room"),fac,dep]},
  {id:"handling",t:"Course Handling",i:"👩‍🏫",r:["dean","chair","faculty"],w:["dean"],c:"handling",sc:1,f:[fac,F("code","Subject Code"),F("title","Subject"),term,dep]},
  {id:"lessonplans",t:"Lesson Plans",i:"🧠",r:["faculty"],w:["faculty"],c:"lessonplans",sc:1,f:[F("code","Subject Code"),F("title","Topic"),F("week","Week","num"),F("objectives","Objectives","text",1)]},
- {id:"prospectus",t:"Prospectus",i:"📘",r:["faculty","dean","chair","registrar"],w:["dean","registrar"],c:"prospectus",f:[F("program","Program"),F("year","Year",["1","2","3","4"]),term,F("code","Code"),F("title","Title"),F("units","Units","num")]},
+ {id:"programs",t:"Programs",i:"🏫",r:["dean","registrar","chair"],w:["dean"],c:"programs",f:[dep,F("code","Program Code"),F("name","Program Name")]},
+ {id:"prospectus",t:"Courses (Prospectus)",i:"📘",r:["faculty","dean","chair","registrar"],w:["dean"],c:"prospectus",f:[F("program","Program","prog"),F("year","Year",["1","2","3","4"]),term,F("code","Code"),F("title","Title"),F("units","Units","num")]},
  {id:"deptact",t:"Dept. Activities",i:"🏛️",r:["chair"],w:["chair"],c:"deptActivities",sc:1,f:act},
  {id:"scholar",t:"Scholarships",i:"🏅",r:["scholarship"],w:["scholarship"],c:"scholarships",f:[stu,F("type","Scholarship"),F("discount","Discount %","num"),F("deductions","Deductions","num",1),F("status","Status",["Active","Probation","Lapsed"])]},
  {id:"clubact",t:"Club Activities",i:"🎯",r:["adviser"],w:["adviser"],c:"clubActivities",sc:1,f:act},
  {id:"clubann",t:"Announcements",i:"📣",r:["adviser"],w:["adviser"],c:"clubAnnouncements",sc:1,f:[F("title","Title"),F("message","Message")]},
  {id:"clubmem",t:"Members",i:"🧑‍🤝‍🧑",r:["adviser"],w:["adviser"],c:"clubMembers",sc:1,f:[F("name","Name"),F("position","Position"),F("status","Status",["Active","Inactive"])]},
  {id:"clubexp",t:"Budget & Expenses",i:"🪙",r:["adviser"],w:["adviser"],c:"clubExpenses",sc:1,f:[F("item","Item"),F("type","Type",["Budget","Expense"]),F("amount","Amount","num"),F("date","Date","date")]},
+ {id:"access",t:"Access Control",i:"🛡️",r:[],x:"access"},
  {id:"users",t:"Users & Access",i:"🔐",r:[],x:"users"}
 ];
 
-let me, mods, cur;
+let me, mods, cur, grants = {};   // grants: Super Admin overrides, { "role__moduleId": "none" | "view" | "edit" }
 const isSuper = () => me.role === "superadmin";
-const can = m => isSuper() || (m.w || []).includes(me.role);
+const defLvl = (r, m) => r === "superadmin" ? "edit" : ["users", "access"].includes(m.id) ? "none" : (m.w || []).includes(r) ? "edit" : m.r.includes(r) ? "view" : "none";
+const lvl = m => { if (isSuper()) return "edit"; if (["users", "access"].includes(m.id)) return "none"; const l = grants[me.role + "__" + m.id] || defLvl(me.role, m); return l === "edit" && !m.c ? "view" : l; };
+const can = m => lvl(m) === "edit" && !!m.c;
 const tbl = (h, rows) => `<div class="tw"><table><thead><tr>${h.map(x=>`<th>${e(x)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
 const val = (r, f) => f.t === "stu" ? r.studentName : f.t === "fac" ? r.facultyName : r[f.k];
 const money = n => "₱" + Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2 });
@@ -55,7 +59,7 @@ const stat = (l, v) => `<div class="card stat"><b>${e(v)}</b><span>${e(l)}</span
 
 async function list(m) {
   const k = [], r = me.role;
-  if (m.sc) {
+  if (m.sc && !grants[r + "__" + m.id]) {   // own-records only, unless the Super Admin gave this role module-wide access
     if (r === "chair") k.push(where("dept", "==", me.department || "-"));
     if (r === "faculty") k.push(where("facultyUid", "==", me.id));
     if (r === "adviser") k.push(where("clubId", "==", me.clubId || "-"));
@@ -64,7 +68,7 @@ async function list(m) {
   const s = await getDocs(query(collection(db, m.c), ...k));
   return s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
 }
-const all = async c => (await getDocs(collection(db, c))).docs.map(d => d.data());
+const all = async c => { try { return (await getDocs(collection(db, c))).docs.map(d => d.data()); } catch (x) { return []; } };
 const sum = (a, k) => a.reduce((t, x) => t + (+x[k] || 0), 0);
 
 // ---- Views
@@ -86,14 +90,18 @@ async function grid(m) {
 
 async function form(m, row) {
   const pick = {};
+  for (const f of m.f) if (f.t === "prog") {
+    const s = await getDocs(collection(db, "programs")), names = s.docs.map(d => d.data()).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    pick[f.k] = `<option value="">— Select program${names.length ? "" : " (none yet — add one under Programs first)"} —</option>` + names.map(p => `<option ${row && row[f.k] === p.name ? "selected" : ""} value="${e(p.name)}">${e(p.name)}</option>`).join("");
+  }
   for (const f of m.f) if (f.t === "stu" || f.t === "fac") {
     const s = await getDocs(query(collection(db, "users"), where("role", "==", f.t === "stu" ? "student" : "faculty")));
-    pick[f.k] = `<option value="">— Select ${f.t === "stu" ? "student" : "faculty"}${s.docs.length ? "" : " (no accounts with that role yet — approve one in Users & Access)"} —</option>` + s.docs.map(d => `<option value="${d.id}" ${row && row[f.k + "Uid"] === d.id ? "selected" : ""}>${e(d.data().name || d.data().email)}</option>`).join("");
+    pick[f.k] = `<option value="">— Select ${f.t === "stu" ? "student" : "faculty"}${s.docs.length ? "" : f.t === "stu" ? " (none yet — admit a student in Admissions)" : " (none yet — create the account in Users & Access)"} —</option>` + s.docs.map(d => `<option value="${d.id}" ${row && row[f.k + "Uid"] === d.id ? "selected" : ""}>${e(d.data().name || d.data().email)}</option>`).join("");
   }
   const inp = f => {
     if (f.t === "auto") return "";
     const v = row ? e(row[f.k]) : "";
-    const ctl = f.t === "stu" || f.t === "fac" ? `<select name="${f.k}" required>${pick[f.k]}</select>`
+    const ctl = f.t === "prog" ? `<select name="${f.k}" required>${pick[f.k]}</select>` : f.t === "stu" || f.t === "fac" ? `<select name="${f.k}" required>${pick[f.k]}</select>`
       : Array.isArray(f.t) ? `<select name="${f.k}">${f.t.map(o => `<option ${row && row[f.k] === o ? "selected" : ""}>${e(o)}</option>`).join("")}</select>`
       : `<input name="${f.k}" type="${f.t === "num" ? "number" : f.t}" step="any" value="${v}" ${f.o ? "" : "required"}>`;
     return `<div><label>${e(f.l)}</label>${ctl}</div>`;
@@ -146,6 +154,37 @@ async function curr() {
 }
 let ut = "pending";   // active tab on Users & Access
 const setBadge = n => { const a = document.querySelector('#nav a[data-id="users"]'); if (!a) return; let b = a.querySelector(".bd"); if (!n) return b && b.remove(); if (!b) { b = document.createElement("i"); b.className = "bd"; a.appendChild(b); } b.textContent = n; };
+let lockModal = false;   // true while a dialog must not be dismissed by clicking outside it
+const tmpPw = () => { const c = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"; return [...crypto.getRandomValues(new Uint32Array(10))].map(n => c[n % c.length]).join(""); };
+
+// Creates a login (Firebase Auth) + profile for someone WITHOUT signing the current user out
+// (uses a temporary second Firebase app instance). The temporary password is returned once and never stored.
+async function makeAccount(p) {
+  const app2 = initializeApp(firebaseConfig, "sec" + Date.now() + Math.random().toString(36).slice(2, 6)), temp = tmpPw(), email = String(p.email).trim().toLowerCase();
+  try {
+    const a2 = getAuth(app2);
+    const c = await cu(a2, email, temp);
+    try {
+      await setDoc(doc(db, "users", c.user.uid), { name: p.name, email, role: p.role, status: "active", department: p.department || "", program: p.program || "", clubId: p.clubId || "", studentNo: p.studentNo || "", admissionId: p.admissionId || "", mustChangePassword: true, createdAt: serverTimestamp(), createdBy: me.id });
+    } catch (x) { await deleteUser(c.user).catch(() => {}); throw x; }   // roll back the login if the profile could not be saved
+    await signOut(a2);
+    return { uid: c.user.uid, email, temp };
+  } finally { deleteApp(app2).catch(() => {}); }
+}
+
+function showCreds(c, name) {
+  const md = $("modal"); md.hidden = false; lockModal = true;
+  const txt = `ONE-AKIC login\nName: ${name}\nWebsite: ${location.origin}\nEmail: ${c.email}\nTemporary password: ${c.temp}\nYou will be asked to choose your own password the first time you log in.`;
+  md.innerHTML = `<form class="card"><h3>✓ Account created</h3>
+    <p class="mu">Give these login details to <b>${e(name)}</b>. The temporary password is shown <b>only once</b> and is not saved anywhere.</p>
+    <div class="cred"><div><label>Login email</label><b>${e(c.email)}</b></div><div><label>Temporary password</label><code id="tp">${e(c.temp)}</code></div></div>
+    <small class="mu" id="cm"></small>
+    <div class="row"><button type="button" id="cp">📋 Copy login details</button><button type="button" id="rs">✉ Email a reset link instead</button></div>
+    <div class="row"><button class="pri">Done</button></div></form>`;
+  $("cp").onclick = async () => { try { await navigator.clipboard.writeText(txt); $("cm").textContent = "Copied ✓"; } catch (x) { $("cm").textContent = "Copy failed — select the password above and copy it by hand."; } };
+  $("rs").onclick = async () => { try { await sendPasswordResetEmail(auth, c.email); $("cm").textContent = "Reset link emailed to " + c.email + " ✓"; } catch (x) { $("cm").textContent = x.code + " – " + x.message; } };
+  md.firstChild.onsubmit = ev => { ev.preventDefault(); lockModal = false; md.hidden = true; };
+}
 
 async function users() {
   const us = (await getDocs(collection(db, "users"))).docs.map(d => ({ id: d.id, ...d.data() }));
@@ -153,28 +192,25 @@ async function users() {
   const pend = us.filter(isPend).sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
   setBadge(pend.length);
   $("view").onchange = null;
-  $("view").innerHTML = `<div class="tabs"><button data-t="pending" class="${ut === "pending" ? "on" : ""}">Pending applications <b>${pend.length}</b></button><button data-t="all" class="${ut === "all" ? "on" : ""}">All users <b>${us.length}</b></button></div><div id="tab"></div>`;
+  $("view").innerHTML = `<div class="tabs"><button data-t="pending" class="${ut === "pending" ? "on" : ""}">Awaiting approval <b>${pend.length}</b></button><button data-t="all" class="${ut === "all" ? "on" : ""}">All users <b>${us.length}</b></button></div><div id="tab"></div>`;
   $("view").querySelectorAll(".tabs button").forEach(b => b.onclick = () => { ut = b.dataset.t; users(); });
   const opt = (list, v) => list.map(o => { const [val, lab] = Array.isArray(o) ? o : [o, o]; return `<option value="${e(val)}" ${val === (v || "") ? "selected" : ""}>${e(lab)}</option>`; }).join("");
   const RL = ROLES.map(r => [r, ROLE_LABEL[r]]);
   const save = async (u, patch) => { await setDoc(doc(db, "users", u.id), patch, { merge: true }); Object.assign(u, patch); };
 
-  // ---------- TAB 1: applications waiting for approval ----------
+  // ---------- TAB 1: leftover accounts without a role (not created through Admissions / by the Super Admin) ----------
   if (ut === "pending") {
-    let adm = []; try { adm = (await getDocs(collection(db, "admissions"))).docs.map(d => d.data()); } catch (x) {}
-    const mt = u => adm.find(a => a.status === "Admitted" && String(a.email || "").toLowerCase() === String(u.email || "").toLowerCase());
     const AR = ROLES.filter(r => r !== "pending" && r !== "superadmin").map(r => [r, ROLE_LABEL[r]]);
     $("tab").innerHTML = pend.length ? `<div class="apps">${pend.map(u => `<div class="card app" data-id="${u.id}">
       <div class="who"><b>${e(u.name)}</b><span>${e(u.email)}</span><small class="mu">Applied ${u.createdAt?.seconds ? new Date(u.createdAt.seconds * 1000).toLocaleDateString() : "recently"}</small></div>
-      ${mt(u) ? `<div class="card note ok">✓ Matches admitted application <b>${e(mt(u).appNo || "")}</b> — ${e(mt(u).program)} (${e(short(mt(u).dept))})</div>` : ""}
       <div class="fields">
-        <div><label>Assign role *</label><select class="ar"><option value="">Choose role…</option>${opt(AR, mt(u) ? "student" : "")}</select></div>
-        <div class="fd" ${mt(u) ? "" : "hidden"}><label>Department</label><select class="adp">${opt([["", "—"], ...D], mt(u)?.dept)}</select></div>
-        <div class="fp" ${mt(u) ? "" : "hidden"}><label>Program (e.g. BSCS)</label><input class="apr" value="${e(mt(u)?.program)}"></div>
+        <div><label>Assign role *</label><select class="ar"><option value="">Choose role…</option>${opt(AR)}</select></div>
+        <div class="fd" hidden><label>Department</label><select class="adp">${opt([["", "—"], ...D])}</select></div>
+        <div class="fp" hidden><label>Program</label><input class="apr"></div>
         <div class="fc" hidden><label>Club ID *</label><input class="acl"></div>
       </div>
       <div class="row"><button class="danger rej">✕ Reject</button><button class="pri apv">✓ Approve</button></div></div>`).join("")}</div>`
-      : `<div class="card stat"><b>🎉 All caught up</b><span>No applications waiting. New registrations from the sign-up page will appear here for you to approve or reject.</span></div>`;
+      : `<div class="card stat"><b>🎉 Nothing waiting</b><span>Students get their accounts from the Registrar's Office (Admissions page). Staff accounts are created here with “＋ Create account” on the All users tab.</span></div>`;
     $("tab").onchange = ev => {
       if (!ev.target.classList.contains("ar")) return;
       const c = ev.target.closest(".app"), r = ev.target.value;
@@ -193,14 +229,13 @@ async function users() {
           if (role === "chair" && !department) return alert("A Department Chairperson needs a department.");
           if (role === "adviser" && !clubId) return alert("A Club Adviser needs a Club ID.");
           btn.disabled = true;
-          const a = role === "student" ? mt(u) : null;
-          await save(u, { role, status: "active", department, program, clubId, approvedBy: me.id, ...(a && a.studentNo ? { studentNo: a.studentNo } : {}) });
+          await save(u, { role, status: "active", department, program, clubId, approvedBy: me.id });
           toast("Approved ✓ " + u.name + " can now log in");
         } else if (btn.classList.contains("rej")) {
-          if (!confirm("Reject the registration of " + u.name + " (" + u.email + ")?")) return;
+          if (!confirm("Reject the account of " + u.name + " (" + u.email + ")?")) return;
           btn.disabled = true;
           await save(u, { status: "rejected", rejectedBy: me.id });
-          toast("Registration rejected");
+          toast("Rejected");
         } else return;
         users();
       } catch (x) { btn.disabled = false; alert("Could not save: " + x.message); }
@@ -211,7 +246,7 @@ async function users() {
   // ---------- TAB 2: everyone (edit role / status / scope) ----------
   const sel = (id, k, list, v) => `<select data-id="${id}" data-k="${k}">${opt(list, v)}</select>`;
   us.sort((a, b) => String(a.name).localeCompare(String(b.name)));
-  $("tab").innerHTML = `<div class="bar"><input id="q" placeholder="Filter by name or email…"><select id="rf" class="fit"><option value="">All roles</option>${opt(RL)}</select><button class="ghost" id="addUser" title="Only for people who have not registered themselves">＋ Create account manually</button></div>` + tbl(["Name","Email","Role","Status","Department","Program","Club ID"], "");
+  $("tab").innerHTML = `<div class="bar"><input id="q" placeholder="Filter by name or email…"><select id="rf" class="fit"><option value="">All roles</option>${opt(RL)}</select><button class="pri" id="addUser">＋ Create account</button></div>` + tbl(["Name","Email","Role","Status","Department","Program","Club ID"], "");
   const draw = () => {
     const q = $("q").value.toLowerCase(), rf = $("rf").value;
     $("tab").querySelector("tbody").innerHTML = us.filter(u => (!rf || (u.role || "pending") === rf) && (String(u.name) + " " + u.email).toLowerCase().includes(q)).map(u => `<tr><td data-l="Name">${e(u.name)}</td><td data-l="Email">${e(u.email)}</td>
@@ -232,50 +267,73 @@ async function users() {
   };
 }
 
-// Super Admin creates an account without being signed out (uses a temporary second Firebase app instance)
+// Super Admin creates STAFF accounts (students are created by the Registrar through Admissions)
 function addUser() {
   const md = $("modal"); md.hidden = false;
   const o = (v, l) => `<option value="${e(v)}">${e(l)}</option>`;
-  md.innerHTML = `<form class="card"><h3>Add user</h3>
-   <div><label>Full name</label><input name="name" required></div>
-   <div><label>Email</label><input name="email" type="email" required></div>
-   <div><label>Temporary password (min. 6 characters) — tell the user to keep it safe</label><input name="password" minlength="6" required></div>
-   <div><label>Role</label><select name="role">${ROLES.filter(r => r !== "pending").map(r => o(r, ROLE_LABEL[r])).join("")}</select></div>
+  md.innerHTML = `<form class="card"><h3>Create account</h3>
+   <p class="mu">For staff and officers. A temporary password is generated for you to hand over; the person must choose their own password at first login. <b>Students</b> get their accounts from the Registrar's Office (Admissions page).</p>
+   <div><label>Full name *</label><input name="name" required></div>
+   <div><label>Email *</label><input name="email" type="email" required></div>
+   <div><label>Role *</label><select name="role">${ROLES.filter(r => r !== "pending" && r !== "student").map(r => o(r, ROLE_LABEL[r])).join("")}</select></div>
    <div><label>Department (chairpersons / faculty)</label><select name="department"><option value="">—</option>${D.map(d => o(d, d)).join("")}</select></div>
-   <div><label>Program (students, e.g. BSCS)</label><input name="program"></div>
    <div><label>Club ID (club advisers)</label><input name="clubId"></div>
    <small class="mu" id="aumsg"></small>
-   <div class="row"><button type="button" id="cx">Cancel</button><button class="pri">Create user</button></div></form>`;
+   <div class="row"><button type="button" id="cx">Cancel</button><button class="pri">Create account</button></div></form>`;
   $("cx").onclick = () => md.hidden = true;
   md.firstChild.onsubmit = async ev => {
     ev.preventDefault();
-    const f = ev.target.elements, btn = ev.submitter, app2 = initializeApp(firebaseConfig, "sec" + Date.now());
+    const f = ev.target.elements, btn = ev.submitter, name = f.name.value.trim();
+    if (f.role.value === "chair" && !f.department.value) return $("aumsg").textContent = "A Department Chairperson needs a department.";
+    if (f.role.value === "adviser" && !f.clubId.value.trim()) return $("aumsg").textContent = "A Club Adviser needs a Club ID.";
     btn.disabled = true; $("aumsg").textContent = "Creating…";
     try {
-      const a2 = getAuth(app2), email = f.email.value.trim();
-      const c = await cu(a2, email, f.password.value);
-      await setDoc(doc(db, "users", c.user.uid), { name: f.name.value.trim(), email, role: f.role.value, status: "active", department: f.department.value, program: f.program.value.trim(), clubId: f.clubId.value.trim(), createdAt: serverTimestamp() });
-      await signOut(a2);
-      md.hidden = true; toast("User created ✓"); users();
-    } catch (x) { $("aumsg").textContent = x.code + " – " + x.message; btn.disabled = false; }
-    finally { deleteApp(app2).catch(() => {}); }
+      const c = await makeAccount({ name, email: f.email.value, role: f.role.value, department: f.department.value, clubId: f.clubId.value.trim() });
+      users(); showCreds(c, name);
+    } catch (x) { $("aumsg").textContent = (x.code || "") + " – " + x.message; btn.disabled = false; }
   };
+}
+
+// =====================================================================
+// ACCESS CONTROL (Super Admin): give or take away module access per user type (role)
+// =====================================================================
+let accRole = "registrar";
+const CFG_ROLES = ["registrar", "cashier", "dean", "hr", "scholarship", "admin", "faculty", "chair", "adviser"];
+const LVL_LABEL = { none: "No access", view: "View only", edit: "Can add / edit" };
+async function access() {
+  try { const c = await getDoc(doc(db, "config", "access")); grants = c.exists() ? (c.data().grants || {}) : {}; } catch (x) {}
+  const gm = M.filter(m => !["users", "access", "curr"].includes(m.id));
+  const render = () => {
+    const mine = Object.keys(grants).filter(k => k.startsWith(accRole + "__")).length;
+    $("view").innerHTML = `<div class="bar"><div class="grow"><label class="mu small">User type (role)</label><select id="ar">${CFG_ROLES.map(r => `<option value="${r}" ${r === accRole ? "selected" : ""}>${e(ROLE_LABEL[r])}</option>`).join("")}</select></div>${mine ? `<button class="ghost" id="rst">↺ Reset ${mine} change${mine > 1 ? "s" : ""} to default</button>` : ""}</div>
+      <div class="card note">Choose a user type, then set what they can do in each module. <b>Default</b> is what the role normally gets. Changes apply to everyone with that role the next time they log in or refresh.${["faculty", "chair", "adviser"].includes(accRole) ? "<br>⚠ " + e(ROLE_LABEL[accRole]) + " normally sees only their own records in a module. Giving <b>View</b> or <b>Can edit</b> shows <b>all</b> records of that module." : ""}</div>` +
+      tbl(["Module", "Default for this role", "Access"], gm.map(m => {
+        const dv = defLvl(accRole, m), cv = grants[accRole + "__" + m.id] || "default", viewOnly = !m.c;
+        return `<tr class="${cv !== "default" ? "chg" : ""}"><td data-l="Module">${m.i} ${e(m.t)}</td><td data-l="Default for this role">${LVL_LABEL[dv]}</td><td data-l="Access"><select data-m="${m.id}"><option value="default" ${cv === "default" ? "selected" : ""}>Default (${LVL_LABEL[dv]})</option><option value="none" ${cv === "none" ? "selected" : ""}>${LVL_LABEL.none}</option><option value="view" ${cv === "view" ? "selected" : ""}>${LVL_LABEL.view}</option>${viewOnly ? "" : `<option value="edit" ${cv === "edit" ? "selected" : ""}>${LVL_LABEL.edit}</option>`}</select></td></tr>`;
+      }).join(""));
+    if ($("rst")) $("rst").onclick = async () => {
+      if (!confirm("Reset all access changes for " + ROLE_LABEL[accRole] + " back to default?")) return;
+      const patch = {}; Object.keys(grants).filter(k => k.startsWith(accRole + "__")).forEach(k => patch[k] = deleteField());
+      try { await setDoc(doc(db, "config", "access"), { grants: patch }, { merge: true }); Object.keys(patch).forEach(k => delete grants[k]); toast("Reset ✓"); render(); } catch (x) { alert("Could not save: " + x.message); }
+    };
+  };
+  $("view").onchange = async ev => {
+    const t = ev.target;
+    if (t.id === "ar") { accRole = t.value; return render(); }
+    if (!t.dataset.m) return;
+    const key = accRole + "__" + t.dataset.m;
+    try {
+      await setDoc(doc(db, "config", "access"), { grants: { [key]: t.value === "default" ? deleteField() : t.value } }, { merge: true });
+      if (t.value === "default") delete grants[key]; else grants[key] = t.value;
+      toast("Saved ✓"); render();
+    } catch (x) { alert("Could not save: " + x.message); render(); }
+  };
+  render();
 }
 
 // =====================================================================
 // ADMISSIONS (Registrar): full application form + clear list with filters
 // =====================================================================
-// Program names are SUGGESTIONS for the Program box (the registrar can also type any program).
-// Edit this list so it matches RC-AKIC's official program offerings.
-const PROGRAMS = {
-  "Department of Biology": ["BS Biology"],
-  "Department of Accountancy": ["BS Accountancy", "BS Management Accounting"],
-  "Department of International Relations": ["AB International Relations"],
-  "Department of Education": ["BEEd (Elementary Education)", "BSEd (Secondary Education)"],
-  "Department of Computer Studies": ["BS Information Technology", "BS Computer Science"],
-  "Department of Engineering": ["BS Civil Engineering", "BS Computer Engineering"],
-  "Department of Criminology": ["BS Criminology"]
-};
 const STRANDS = ["STEM", "ABM", "HUMSS", "GAS", "TVL", "Arts and Design", "Sports", "Other"];
 const REQ_ALL = ["PSA Birth Certificate", "Form 138 / SHS Report Card", "Good Moral Certificate", "2x2 ID Photos"];
 const REQ_TRF = ["Transcript of Records (TOR)", "Honorable Dismissal / Transfer Credential"];
@@ -283,9 +341,10 @@ const short = d => String(d || "").replace("Department of ", "");
 
 async function admissions() {
   const m = mods.find(x => x.id === "admissions"), w = can(m), rows = await list(m);
+  let progs = []; try { progs = (await getDocs(collection(db, "programs"))).docs.map(d => d.data()); } catch (x) {}
   let tab = "All";
   const TABS = ["All", "Pending", "Admitted", "Rejected"];
-  $("view").innerHTML = `<div class="tabs" id="at"></div><div class="bar"><input id="q" placeholder="Filter by name, program, app no. or email…"><select id="df" class="fit"><option value="">All departments</option>${D.map(d => `<option value="${e(d)}">${e(short(d))}</option>`).join("")}</select>${w ? '<button class="pri" id="add">＋ New application</button>' : ""}</div>` +
+  $("view").innerHTML = `<div class="tabs" id="at"></div><div class="bar"><input id="q" placeholder="Filter by name, program, app no. or email…"><select id="df" class="fit"><option value="">All departments</option>${D.map(d => `<option value="${e(d)}">${e(short(d))}</option>`).join("")}</select>${w ? '<button class="pri" id="add">＋ New admission</button>' : ""}</div>` +
     tbl(["App No.", "Applicant", "Type", "Department", "Program", "Entry", "Status", ""], "");
   const draw = () => {
     const q = $("q").value.toLowerCase(), df = $("df").value;
@@ -295,19 +354,19 @@ async function admissions() {
       <td data-l="App No."><span class="mu">${e(r.appNo || "—")}</span></td><td data-l="Applicant"><b>${e(r.name)}</b></td>
       <td data-l="Type">${e(r.type || "Freshman")}</td><td data-l="Department">${e(short(r.dept))}</td><td data-l="Program">${e(r.program)}</td>
       <td data-l="Entry">${e((r.yearLevel || "") + (r.entryTerm ? " · " + r.entryTerm : ""))}</td>
-      <td data-l="Status"><span class="pill ${e((r.status || "Pending").toLowerCase())}">${e(r.status || "Pending")}</span></td>
+      <td data-l="Status"><span class="pill ${e((r.status || "Pending").toLowerCase())}">${e(r.status || "Pending")}</span>${r.accountUid ? ' <span class="pill admitted" title="Login account created">🔑</span>' : ""}</td>
       <td data-l=""><button class="mini">${w ? "Open / Edit" : "View"}</button></td></tr>`).join("") || `<tr><td class="mu">No applications found.</td></tr>`;
   };
   draw();
   $("at").onclick = ev => { const b = ev.target.closest("button"); if (b) { tab = b.dataset.t; draw(); } };
   $("q").oninput = draw; $("df").onchange = draw;
   if (w) {
-    $("add").onclick = () => admForm(null, rows);
-    $("view").querySelector("tbody").onclick = ev => { const tr = ev.target.closest("tr[data-id]"); if (tr) admForm(rows.find(r => r.id === tr.dataset.id), rows); };
+    $("add").onclick = () => admForm(null, rows, progs);
+    $("view").querySelector("tbody").onclick = ev => { const tr = ev.target.closest("tr[data-id]"); if (tr) admForm(rows.find(r => r.id === tr.dataset.id), rows, progs); };
   }
 }
 
-function admForm(row, rows) {
+function admForm(row, rows, progs = []) {
   const y = new Date().getFullYear();
   const r = { type: "Freshman", yearLevel: "1st Year", entryTerm: "1st Trimester", schoolYear: `${y}-${y + 1}`, nationality: "Filipino", status: "Pending", ...row };
   const md = $("modal"), v = k => e(r[k]);
@@ -319,7 +378,7 @@ function admForm(row, rows) {
    <fieldset><legend>1 · Admission details</legend><div class="g2">
      ${sl("type", "Applicant type", ["Freshman", "Transferee"], { req: 1 })}
      ${sl("dept", "Department", D, { req: 1, ph: "Select department…" })}
-     <div><label>Program / course *</label><input name="program" list="plist" value="${v("program")}" required autocomplete="off" placeholder="Pick a suggestion or type"><datalist id="plist"></datalist></div>
+     <div><label>Program / course *</label><select name="program" required></select></div>
      ${sl("yearLevel", "Year level entering", ["1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year"], { req: 1 })}
      ${sl("entryTerm", "Entry term", T, { req: 1 })}
      ${inp("schoolYear", "School year", { req: 1, x: 'placeholder="2026-2027"' })}
@@ -332,7 +391,7 @@ function admForm(row, rows) {
      ${inp("nationality", "Nationality")}${inp("lrn", "LRN (Learner Reference No.)", { x: 'inputmode="numeric" maxlength="12"' })}
    </div></fieldset>
    <fieldset><legend>3 · Contact and parent / guardian</legend><div class="g2">
-     ${inp("mobile", "Mobile number", { req: 1, t: "tel" })}${inp("email", "Email (the student will register with this email)", { req: 1, t: "email" })}
+     ${inp("mobile", "Mobile number", { req: 1, t: "tel" })}${inp("email", "Student's email (their login will be created with it)", { req: 1, t: "email", x: r.accountUid ? "readonly" : "" })}
      ${inp("address", "Home address (house no., street, barangay)", { req: 1, c: "full" })}
      ${inp("city", "City / municipality")}${inp("province", "Province")}
      ${inp("guardianName", "Parent / guardian name", { req: 1 })}${inp("guardianRelation", "Relationship")}${inp("guardianMobile", "Guardian mobile number")}
@@ -349,24 +408,29 @@ function admForm(row, rows) {
    </div></fieldset>
    <fieldset><legend>Requirements submitted</legend><div class="ckg">${chk(REQ_ALL)}</div><div class="ckg" id="trq">${chk(REQ_TRF)}</div></fieldset>
    <fieldset><legend>Registrar</legend><div class="g2">
-     ${sl("status", "Application status", ["Pending", "Admitted", "Rejected"], { req: 1 })}${inp("studentNo", "Student number (assign when admitted)")}
+     ${sl("status", "Application status", ["Pending", "Admitted", "Rejected"], { req: 1 })}${inp("studentNo", "Student number (auto-generated if left blank)")}
      ${inp("remarks", "Registrar's remarks", { c: "full" })}
+     ${r.accountUid ? `<div class="card note ok full">🔑 Student account exists: <b>${e(r.accountEmail || r.email)}</b> <button type="button" class="mini" id="rsp">✉ Email password-reset link</button><small class="mu" id="rspm"></small></div>` : `<div class="card note full">Press <b>Admit &amp; create account</b> to admit this applicant. ONE-AKIC will create the student's login with the email above and show you a temporary password to hand over. The student must choose their own password at first login.</div>`}
    </div></fieldset>
-   <div class="row sticky"><button type="button" id="cx">Cancel</button>${row ? '<button type="button" id="del" class="danger">Delete</button>' : ""}<button class="pri">Save application</button></div></form>`;
+   <div class="row sticky"><button type="button" id="cx">Cancel</button>${row ? '<button type="button" id="del" class="danger">Delete</button>' : ""}<button class="${r.accountUid ? "pri" : ""}">Save application</button>${r.accountUid ? "" : '<button class="pri" id="adm">✓ Admit &amp; create account</button>'}</div></form>`;
   const fm = md.firstChild, el = fm.elements;
   const sync = () => {
     const t = el.type.value === "Transferee";
     $("trf").hidden = !t; $("trq").hidden = !t; el.prevSchool.required = t;
-    $("plist").innerHTML = (PROGRAMS[el.dept.value] || []).map(p => `<option value="${e(p)}">`).join("");
+    const d = el.dept.value, keep = el.program.value || (d === r.dept ? r.program : "");
+    const names = progs.filter(p => p.dept === d).map(p => p.name).sort(); if (keep && d === r.dept && !names.includes(keep)) names.push(keep);
+    el.program.innerHTML = `<option value="">${!d ? "Select department first…" : names.length ? "Select program…" : "No programs yet — the Dean's Office must add them"}</option>` + names.map(n => `<option ${n === keep ? "selected" : ""}>${e(n)}</option>`).join("");
   };
+  if ($("rsp")) $("rsp").onclick = async () => { try { await sendPasswordResetEmail(auth, r.accountEmail || r.email); $("rspm").textContent = " Sent ✓"; } catch (x) { $("rspm").textContent = " " + x.code; } };
   el.type.onchange = el.dept.onchange = sync; sync();
   $("cx").onclick = () => md.hidden = true;
   if (row) $("del").onclick = async () => { if (confirm("Delete this application permanently?")) { await deleteDoc(doc(db, "admissions", row.id)); md.hidden = true; show(cur); } };
   fm.onsubmit = async ev => {
     ev.preventDefault();
-    const d = {}, t = el.type.value === "Transferee";
+    const admit = ev.submitter?.id === "adm", d = {}, t = el.type.value === "Transferee";
     ["type", "dept", "program", "yearLevel", "entryTerm", "schoolYear", "lastName", "firstName", "middleName", "suffix", "sex", "birthDate", "birthPlace", "civilStatus", "nationality", "lrn", "mobile", "email", "address", "city", "province", "guardianName", "guardianRelation", "guardianMobile", "shsName", "shsStrand", "status", "studentNo", "remarks"].forEach(k => d[k] = el[k].value.trim());
     d.email = d.email.toLowerCase();
+    if (admit) { d.status = "Admitted"; if (!d.studentNo) d.studentNo = y + "-" + Math.floor(10000 + Math.random() * 90000); }
     d.shsYear = +el.shsYear.value; d.shsAve = el.shsAve.value === "" ? "" : +el.shsAve.value;
     ["prevSchool", "prevProgram", "prevLastTerm", "prevReason"].forEach(k => d[k] = t ? el[k].value.trim() : "");
     d.prevUnits = t && el.prevUnits.value !== "" ? +el.prevUnits.value : "";
@@ -375,15 +439,27 @@ function admForm(row, rows) {
     if (!row && rows.some(x => (d.email && x.email === d.email) || (d.lrn && x.lrn === d.lrn)) && !confirm("An application with the same email or LRN already exists. Save another one anyway?")) return;
     const miss = [...REQ_ALL, ...(t ? REQ_TRF : [])].filter(x => !d.reqs.includes(x));
     if (d.status === "Admitted" && miss.length && !confirm("These requirements are not marked as submitted:\n• " + miss.join("\n• ") + "\n\nAdmit anyway?")) return;
+    let c = null;
     try {
+      if (admit) {
+        if (!confirm(`Admit ${d.name} and create a login for ${d.email}?`)) return;
+        ev.submitter.disabled = true;
+        c = await makeAccount({ name: d.name, email: d.email, role: "student", department: d.dept, program: d.program, studentNo: d.studentNo });
+        Object.assign(d, { accountUid: c.uid, accountEmail: c.email, accountCreatedAt: serverTimestamp() });
+      }
       if (row) await setDoc(doc(db, "admissions", row.id), d, { merge: true });
       else await addDoc(collection(db, "admissions"), { ...d, appNo: "ADM-" + String(y).slice(2) + "-" + Math.floor(1000 + Math.random() * 9000), createdAt: serverTimestamp(), by: me.id });
-      md.hidden = true; toast("Application saved ✓"); show(cur);
-    } catch (x) { alert("Not allowed or failed: " + x.message); }
+      md.hidden = true; show(cur);
+      if (c) showCreds(c, d.name); else toast("Application saved ✓");
+    } catch (x) {
+      if (ev.submitter) ev.submitter.disabled = false;
+      if (c) { md.hidden = true; show(cur); showCreds(c, d.name); alert("The login was created but saving the application failed (" + x.message + "). Give the student the details shown, then open the application and save it again."); }
+      else alert(x.code === "auth/email-already-in-use" ? "That email already has a ONE-AKIC login. Use a different email, or ask the Super Admin to check Users & Access." : "Not allowed or failed: " + x.message);
+    }
   };
 }
 
-const X = { dash, curr, cash, users, admissions };
+const X = { dash, curr, cash, users, admissions, access };
 async function show(id) {
   const m = mods.find(x => x.id === id) || mods[0]; cur = m?.id;
   document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("on", a.dataset.id === cur));
@@ -393,22 +469,51 @@ async function show(id) {
 }
 
 // ---- Auth & boot
-const go = (fn) => { $("msg").textContent = "Please wait…"; fn(auth, $("email").value.trim(), $("password").value).then(() => $("msg").textContent = "").catch(x => { $("msg").textContent = x.code + " – " + x.message; alert(x.message); }); };
-$("login").onclick = () => go(si);
-$("signup").onclick = () => { if (!$("name").value) return $("msg").textContent = "Enter your full name."; go(cu); };
-const mode = s => {
-  $("name").hidden = !s; $("login").hidden = s; $("signup").hidden = !s;
-  $("ttl").textContent = s ? "Create your account" : "Log in to your account";
-  $("tg").innerHTML = s ? 'Already have an account? <a href="#" id="tl">Log in</a>' : "No account yet? <a href=\"#\" id=\"tl\">Create an account</a>";
-  $("msg").textContent = ""; $("tl").onclick = ev => { ev.preventDefault(); mode(!s); };
+$("login").onclick = () => { $("msg").textContent = "Please wait…"; si(auth, $("email").value.trim(), $("password").value).then(() => $("msg").textContent = "").catch(x => { $("msg").textContent = x.code + " – " + x.message; }); };
+$("fp").onclick = async ev => {
+  ev.preventDefault(); const em = $("email").value.trim();
+  if (!em) return $("msg").textContent = "Type your email above first, then click “Forgot password?”.";
+  try { await sendPasswordResetEmail(auth, em); $("msg").textContent = "If that email has an account, a reset link is on its way. Check your inbox and spam folder."; } catch (x) { $("msg").textContent = x.code + " – " + x.message; }
 };
-mode(false);
-$("password").onkeydown = ev => { if (ev.key === "Enter") ($("login").hidden ? $("signup") : $("login")).click(); };
+$("ttl").textContent = "Log in to your account";
+$("password").onkeydown = ev => { if (ev.key === "Enter") $("login").click(); };
+
+// Change password (forced = first login with a temporary password)
+function pwDialog(forced) {
+  return new Promise(res => {
+    const md = $("modal"); md.hidden = false; lockModal = forced;
+    md.innerHTML = `<form class="card"><h3>${forced ? "Choose your own password" : "Change password"}</h3>${forced ? '<p class="mu">You are using a temporary password. Please set a new one to continue.</p>' : ""}
+      <div><label>${forced ? "Temporary password" : "Current password"}</label><input name="cur" type="password" required autocomplete="current-password"></div>
+      <div><label>New password (at least 8 characters)</label><input name="n1" type="password" minlength="8" required autocomplete="new-password"></div>
+      <div><label>Repeat new password</label><input name="n2" type="password" minlength="8" required autocomplete="new-password"></div>
+      <small class="mu" id="pwm"></small>
+      <div class="row">${forced ? '<button type="button" id="pwo">Log out</button>' : '<button type="button" id="cx">Cancel</button>'}<button class="pri">Save password</button></div></form>`;
+    if (forced) $("pwo").onclick = () => { lockModal = false; md.hidden = true; signOut(auth); res(false); };
+    else $("cx").onclick = () => { md.hidden = true; res(false); };
+    md.firstChild.onsubmit = async ev => {
+      ev.preventDefault();
+      const f = ev.target.elements, btn = ev.submitter;
+      if (f.n1.value !== f.n2.value) return $("pwm").textContent = "The two new passwords do not match.";
+      if (f.n1.value === f.cur.value) return $("pwm").textContent = "The new password must be different from the old one.";
+      btn.disabled = true; $("pwm").textContent = "Saving…";
+      try {
+        await reauthenticateWithCredential(auth.currentUser, EmailAuthProvider.credential(auth.currentUser.email, f.cur.value));
+        await updatePassword(auth.currentUser, f.n1.value);
+        if (me.mustChangePassword) { await setDoc(doc(db, "users", me.id), { mustChangePassword: false }, { merge: true }); me.mustChangePassword = false; }
+        lockModal = false; md.hidden = true; toast("Password changed ✓"); res(true);
+      } catch (x) {
+        btn.disabled = false;
+        $("pwm").textContent = ["auth/invalid-credential", "auth/wrong-password"].includes(x.code) ? "The " + (forced ? "temporary" : "current") + " password is not correct." : x.code + " – " + x.message;
+      }
+    };
+  });
+}
+$("pw").onclick = () => pwDialog(false);
 $("logout").onclick = () => signOut(auth);
 const setTheme = t => { document.documentElement.dataset.theme = t; localStorage.th = t; };
 setTheme(localStorage.th || "dark");
 $("theme").onclick = $("theme0").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
-$("modal").onclick = ev => { if (ev.target.id === "modal") $("modal").hidden = true; };
+$("modal").onclick = ev => { if (ev.target.id === "modal" && !lockModal) $("modal").hidden = true; };
 window.onhashchange = () => me && show(location.hash.slice(1));
 
 onAuthStateChanged(auth, async u => { try {
@@ -416,12 +521,14 @@ onAuthStateChanged(auth, async u => { try {
   if (!u) { me = null; return; }
   const ref = doc(db, "users", u.uid);
   let s = await getDoc(ref);
-  if (!s.exists()) { await setDoc(ref, { name: $("name").value || u.email, email: u.email, role: "pending", status: "active", createdAt: serverTimestamp() }); s = await getDoc(ref); }
+  if (!s.exists()) { alert("This login has no ONE-AKIC profile. Students are enrolled by the Registrar's Office; staff accounts are created by the Super Admin. Please contact the school."); return signOut(auth); }
   me = { id: u.uid, ...s.data() };
   if (me.status === "disabled") { alert("Your account is disabled. Please contact the school administrator."); return signOut(auth); }
-  if (me.status === "rejected") { alert("Your registration was not approved. Please contact the school administrator."); return signOut(auth); }
-  if (me.role === "pending") { alert("Registration received. The administrator will review your application. You can log in once it has been approved."); return signOut(auth); }
-  mods = M.filter(m => isSuper() || m.r.includes(me.role));
+  if (me.status === "rejected") { alert("This account is not active. Please contact the school administrator."); return signOut(auth); }
+  if (me.role === "pending") { alert("Your account has no role yet. Please contact the school administrator."); return signOut(auth); }
+  if (me.mustChangePassword && !(await pwDialog(true))) return;
+  try { const c = await getDoc(doc(db, "config", "access")); grants = c.exists() ? (c.data().grants || {}) : {}; } catch (x) { grants = {}; }
+  mods = M.filter(m => lvl(m) !== "none");
   $("who").textContent = `${me.name} · ${me.role}`;
   $("nav").innerHTML = `<h1>ONE-<b>AKIC</b></h1>` + mods.map(m => `<a href="#${m.id}" data-id="${m.id}"><span>${m.i}</span>${e(m.t)}</a>`).join("");
   if (isSuper()) getDocs(query(collection(db, "users"), where("role", "==", "pending"))).then(r => setBadge(r.docs.filter(d => d.data().status !== "rejected").length)).catch(() => {});

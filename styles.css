@@ -95,3 +95,13 @@ select option{background:var(--bg);color:var(--tx)}
 .mini{padding:5px 12px;font-size:13px;white-space:nowrap}
 .app .note{margin:0;font-size:13px}.note.ok{border-color:#2fb87a88}
 @media(max-width:800px){.g2{grid-template-columns:1fr}}
+
+/* ---- v5: credentials dialog, access control, header ---- */
+.cred{display:grid;gap:12px;padding:14px;border:1px dashed var(--ac);border-radius:12px;background:var(--g1)}
+.cred label{display:block}.cred b{word-break:break-all}
+.cred code{font:600 22px/1.2 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.08em;user-select:all;word-break:break-all}
+.bar .grow{flex:1 1 220px}.small{font-size:12px}
+tr.chg td:first-child{border-left:3px solid var(--ac)}
+#modal form .row{flex-wrap:wrap}
+.login small{line-height:1.4}.login small a{font-weight:600}
+@media(max-width:800px){#pw{padding:10px}}
